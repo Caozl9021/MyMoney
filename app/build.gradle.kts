@@ -22,9 +22,12 @@ android {
         versionName = "1.11.4"
     }
 
-    // 签名信息放在仓库之外（~/.mymoney-keys/keystore.properties），不进版本库。
+    // 签名信息放在仓库之外（~/.app-keys/mymoney/keystore.properties），不进版本库。
     // 文件不存在时 release 就不签名，assembleRelease 会产出 -unsigned.apk。
-    val keystoreFile = File(System.getProperty("user.home"), ".mymoney-keys/keystore.properties")
+    val keystoreFile = listOf(
+        File(System.getProperty("user.home"), ".app-keys/mymoney/keystore.properties"),
+        File(System.getProperty("user.home"), ".mymoney-keys/keystore.properties"),
+    ).firstOrNull { it.exists() }
     val keystoreProps: Properties? = if (keystoreFile.exists()) {
         Properties().apply { keystoreFile.inputStream().use { stream -> load(stream) } }
     } else null
