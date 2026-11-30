@@ -70,6 +70,8 @@ fun BillActionsHost(
     onEditorVisibilityChanged: (Boolean) -> Unit = {},
     sourcePreview: androidx.compose.ui.graphics.ImageBitmap? = null,
     deletedSnapshot: BillDeletionLog? = null,
+    inspectorMode: Boolean = false,
+    onRequestEdit: ((BillEntity) -> Unit)? = null,
 ) {
     val app = LocalContext.current.applicationContext
     val dao = remember(app) { AppDb.get(app).bills() }
@@ -101,12 +103,24 @@ fun BillActionsHost(
     val p = LocalAbPalette.current
     val haptic = rememberAbHaptic()
 
-    DisposableEffect(billId) {
-        visibilityChanged(true)
-        onDispose { visibilityChanged(false) }
+    DisposableEffect(billId, inspectorMode) {
+        if (!inspectorMode) {
+            visibilityChanged(true)
+            onDispose { visibilityChanged(false) }
+        } else {
+            onDispose { }
+        }
     }
     val bill = read.bill
-    fun beginEdit() { editorWasTransfer = bill?.type == "TRANSFER"; editing = true }
+    fun beginEdit() {
+        val current = bill ?: return
+        if (inspectorMode && onRequestEdit != null) {
+            onRequestEdit.invoke(current)
+            return
+        }
+        editorWasTransfer = current.type == "TRANSFER"
+        editing = true
+    }
     val backPixels = RememberBackPixels()
     val canEdit = deletedSnapshot == null && bill != null && bill.feeParentKey == null
     val showBottomActions = read.loaded && bill != null && deletedSnapshot == null && bill.feeParentKey == null
@@ -116,7 +130,7 @@ fun BillActionsHost(
         LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current &&
         editing && !editorWasTransfer && bill != null && deletedSnapshot == null
 
-    BackSurface(enabled = !editing || bill == null, onBack = { close() }, routeKey = listOf(billId, editing), preview = sourcePreview, pixels = backPixels) {
+    val detailRoot: @Composable () -> Unit = {
     Box(
         Modifier
             .fillMaxSize()
@@ -134,11 +148,11 @@ fun BillActionsHost(
                 )
                 .then(if (editing) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
-            SubPageScaffold(
+            BillDetailShell(
+                inspectorMode = inspectorMode,
                 title = "账单详情",
-                onBack = { close() },
-                reserveDock = false,
-                floatingBottomBar = {
+                onClose = { close() },
+                bottomBar = {
                     val actionBill = if (showBottomActions) bill else null
                     if (actionBill != null) {
                         val eligible = Reimburse.eligible(actionBill)
@@ -152,8 +166,12 @@ fun BillActionsHost(
                             Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(start = AbSpacing.page, end = AbSpacing.page, bottom = 16.dp),
+                                .then(if (inspectorMode) Modifier else Modifier.navigationBarsPadding())
+                                .padding(
+                                    start = AbSpacing.page,
+                                    end = AbSpacing.page,
+                                    bottom = if (inspectorMode) AbSpacing.m else 16.dp,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (eligible) {
@@ -331,8 +349,12 @@ fun BillActionsHost(
                     contentPadding = PaddingValues(
                         start = AbSpacing.page,
                         end = AbSpacing.page,
-                        top = padding.calculateTopPadding(),
-                        bottom = padding.calculateBottomPadding() + if (showBottomActions) 72.dp else 0.dp,
+                        top = if (inspectorMode) AbSpacing.xs else padding.calculateTopPadding(),
+                        bottom = if (inspectorMode) {
+                            if (showBottomActions) 80.dp else AbSpacing.l
+                        } else {
+                            padding.calculateBottomPadding() + if (showBottomActions) 72.dp else 0.dp
+                        },
                     ),
                     verticalArrangement = Arrangement.spacedBy(AbSpacing.m),
                 ) {
@@ -572,8 +594,19 @@ fun BillActionsHost(
                 busyLabel = "处理中…",
             )
         }
-        SlideSubPageValue(value = parentId, modifier = Modifier.fillMaxSize().zIndex(6f)) { id ->
-            BillActionsHost(id, onClose = { parentId = null })
+        SlideSubPageValue(
+            value = parentId,
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(6f)
+                .then(if (inspectorMode) Modifier.background(p.cardBg.copy(alpha = 0.96f)) else Modifier),
+        ) { id ->
+            BillActionsHost(
+                billId = id,
+                onClose = { parentId = null },
+                inspectorMode = inspectorMode,
+                onRequestEdit = onRequestEdit,
+            )
         }
         var retainedTransferBill by remember(billId) { mutableStateOf<BillEntity?>(null) }
         if (editing && editorWasTransfer && bill != null && deletedSnapshot == null) retainedTransferBill = bill
@@ -596,6 +629,67 @@ fun BillActionsHost(
             )
         }
     }
+    }
+    if (inspectorMode) {
+        detailRoot()
+    } else {
+        BackSurface(
+            enabled = !editing || bill == null,
+            onBack = { close() },
+            routeKey = listOf(billId, editing),
+            preview = sourcePreview,
+            pixels = backPixels,
+        ) {
+            detailRoot()
+        }
+    }
+}
+
+@Composable
+private fun BillDetailShell(
+    inspectorMode: Boolean,
+    title: String,
+    onClose: () -> Unit,
+    bottomBar: @Composable BoxScope.() -> Unit,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val p = LocalAbPalette.current
+    if (!inspectorMode) {
+        SubPageScaffold(
+            title = title,
+            onBack = onClose,
+            reserveDock = false,
+            floatingBottomBar = bottomBar,
+            content = content,
+        )
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = AbSpacing.l, end = AbSpacing.s, top = AbSpacing.m, bottom = AbSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = title,
+                    style = AbType.headline.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                GlassCircleIconButton(
+                    icon = AbIcons.Close,
+                    contentDescription = "关闭详情",
+                    onClick = onClose,
+                    tint = p.label,
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                content(PaddingValues(0.dp))
+                bottomBar()
+            }
+        }
     }
 }
 

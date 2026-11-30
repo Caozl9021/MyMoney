@@ -149,4 +149,27 @@ class LedgerPayloadCodecTest {
         )
         assertEquals(original, decoded)
     }
+
+    @Test
+    fun metaConfigRoundTripsWithIconsAndColors() {
+        val expense = listOf(
+            io.github.mymoney.data.CategoryGroup("餐饮", listOf("午餐", "咖啡"), iconKey = "utensils", colorHex = "#E11D48"),
+            io.github.mymoney.data.CategoryGroup("交通", listOf("地铁"), iconKey = "car", colorHex = "#0070F5"),
+        )
+        val income = listOf(
+            io.github.mymoney.data.CategoryGroup("工资", listOf("基本工资"), iconKey = "briefcase", colorHex = "#059669"),
+        )
+        val encoded = LedgerPayloadCodec.encodeMeta(
+            monthStartDay = 15,
+            expenseGroups = expense,
+            incomeGroups = income,
+            updatedAt = 1_730_000_800_000L,
+        )
+        val decodedMap = MiniJson.decode(MiniJson.encode(encoded)) as Map<*, *>
+        val meta = LedgerPayloadCodec.decodeMeta(decodedMap, 0L)
+        assertEquals(15, meta.monthStartDay)
+        assertEquals(1_730_000_800_000L, meta.updatedAt)
+        assertEquals(expense, meta.expenseGroups)
+        assertEquals(income, meta.incomeGroups)
+    }
 }

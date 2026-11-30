@@ -386,7 +386,7 @@ object BillWriter {
         require(previousFees.size <= 1) { "手续费关联异常，请先恢复完整备份" }
         val previousFee = previousFees.singleOrNull()
         if (feeCents == 0L) {
-            previousFee?.let { AssetStore.syncBill(db, it, null); dao.delete(it.id) }
+            previousFee?.let { AssetStore.syncBill(db, it, null); touchDeleted(it); dao.delete(it.id) }
         } else {
             val fee = previousFee?.copy(priceCents = feeCents, timeMillis = principal.timeMillis, account = from.name, accountId = fromId,
                 note = note.takeIf(String::isNotBlank)) ?: BillEntity(

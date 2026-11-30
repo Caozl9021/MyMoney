@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -168,14 +169,25 @@ fun SettingsScreen(
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
     }
 
+    val windowLayout = LocalAbWindowLayout.current
+    val isDualPane = windowLayout.useDualPane
+    val p = LocalAbPalette.current
     var pagePath by rememberSaveable { mutableStateOf(listOf(SettingsPage.ROOT)) }
     val page = pagePath.last()
+    val detailPath = if (isDualPane) {
+        if (pagePath.size > 1) pagePath.drop(1) else listOf(SettingsPage.LEDGER_PERIOD)
+    } else {
+        pagePath
+    }
+    val detailActivePage = detailPath.last()
+    val activeSection = if (isDualPane) detailPath.first() else null
     var predictiveSnapEpoch by remember { mutableIntStateOf(0) }
     val pageTransition = key(predictiveSnapEpoch) { updateTransition(pagePath, label = "settingsRoute") }
+    val rightTransition = key(predictiveSnapEpoch) { updateTransition(detailPath, label = "settingsSplitRoute") }
     val visibilityChanged by rememberUpdatedState(onEditorVisibilityChanged)
     var historyDetailVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(page, historyDetailVisible) {
-        visibilityChanged(page == SettingsPage.ASSETS || (page == SettingsPage.PENDING && historyDetailVisible))
+    LaunchedEffect(page, detailActivePage, historyDetailVisible, isDualPane) {
+        visibilityChanged((!isDualPane && page == SettingsPage.ASSETS) || (detailActivePage == SettingsPage.PENDING && historyDetailVisible))
     }
     DisposableEffect(Unit) { onDispose { visibilityChanged(false) } }
 
@@ -200,12 +212,14 @@ fun SettingsScreen(
     var directEntry by rememberSaveable { mutableStateOf(false) }
 
     fun navigate(target: SettingsPage) {
-        if (navigating || target == page) return
+        val currentTarget = if (isDualPane) detailActivePage else page
+        if (navigating || target == currentTarget) return
         rootExitGate.invalidate()
+        val basePath = if (isDualPane && pagePath.size <= 1) listOf(SettingsPage.ROOT, SettingsPage.LEDGER_PERIOD) else pagePath
         if (!predictiveEnabled) {
             navigationRevision++
-            previews.keys.retainAll(pagePath.toSet())
-            pagePath = pagePath + target
+            previews.keys.retainAll(basePath.toSet())
+            pagePath = basePath + target
             return
         }
         val ticket = ++navigationRevision
@@ -213,13 +227,15 @@ fun SettingsScreen(
         val origin = pagePath
         navigationJob = navigationScope.launch {
             try {
-                snapshotFlow { !pageTransition.isRunning && pageTransition.currentState == pageTransition.targetState }.first { it }
+                val activeTransition = if (isDualPane) rightTransition else pageTransition
+                val expectedState = if (isDualPane) detailPath else origin
+                snapshotFlow { !activeTransition.isRunning && activeTransition.currentState == expectedState && activeTransition.targetState == expectedState }.first { it }
                 withFrameNanos { }
                 if (pagePath != origin || navigationRevision != ticket) return@launch
-                backPixels.snapshot()?.let { previews[origin.last()] = it }
+                backPixels.snapshot()?.let { previews[basePath.last()] = it }
                 if (pagePath != origin || navigationRevision != ticket) return@launch
-                previews.keys.retainAll(pagePath.toSet())
-                pagePath = pagePath + target
+                previews.keys.retainAll(basePath.toSet())
+                pagePath = basePath + target
             } finally {
                 if (navigationRevision == ticket) navigating = false
             }
@@ -233,6 +249,10 @@ fun SettingsScreen(
             directEntry = false
             pagePath = listOf(SettingsPage.ROOT)
             onReturnToOrigin()
+        } else if (isDualPane) {
+            if (pagePath.size > 2) {
+                pagePath = pagePath.dropLast(1)
+            }
         } else {
             pagePath = pagePath.dropLast(1).ifEmpty { listOf(SettingsPage.ROOT) }
         }
@@ -303,220 +323,329 @@ fun SettingsScreen(
     val reduceMotion = LocalReduceMotion.current
     val pageStates = rememberSaveableStateHolder()
     val contentReady = !pageTransition.isRunning && pageTransition.currentState == pagePath && pageTransition.targetState == pagePath
+    val rightContentReady = !rightTransition.isRunning && rightTransition.currentState == detailPath && rightTransition.targetState == detailPath
+    val monthStartDay = rememberMonthStartDay()
 
-    BackSurface(
-        enabled = page != SettingsPage.ROOT && !(page == SettingsPage.PENDING && historyDetailVisible),
-        onBack = ::returnToParent,
-        routeKey = pagePath,
-        contentReady = contentReady,
-        preview = previews[pagePath.dropLast(1).lastOrNull()],
-        pixels = backPixels,
-        onPredictiveCommit = { predictiveSnapEpoch++ },
+    @Composable
+    fun DirectoryColumn(
+        modifier: Modifier,
+        highlightedSection: SettingsPage?,
+        onSelectSection: (SettingsPage) -> Unit,
     ) {
-        val predictiveCommit = LocalPredictiveBackCommit.current
-        key(predictiveSnapEpoch) {
-            pageTransition.AnimatedContent(
-                modifier = Modifier.fillMaxSize().clipToBounds(),
-                transitionSpec = {
-                    liquidNavigationTransition(
-                        goingBack = targetState.size < initialState.size,
-                        reduceMotion = reduceMotion,
-                        predictiveCommit = predictiveCommit,
-                    )
-                },
-            ) { shownPath ->
-            val shown = shownPath.last()
-            CompositionLocalProvider(
-                LocalBackActive provides (shownPath == pagePath),
-                LocalPageBackManaged provides true,
-                LocalSettingsRootExitGate provides rootExitGate,
+        PageScaffold(
+            title = "设置",
+            listState = listState,
+            compact = isDualPane,
+            floatingHeader = true,
+            maxContentWidth = if (isDualPane) 300.dp else windowLayout.singleColumnMaxWidth,
+        ) { padding ->
+            LazyColumn(
+                state = listState,
+                modifier = modifier,
+                contentPadding = PaddingValues(
+                    start = AbSpacing.page,
+                    end = if (isDualPane) AbSpacing.m else AbSpacing.page,
+                    top = padding.calculateTopPadding(),
+                    bottom = padding.calculateBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(AbCardDensity.gap),
             ) {
-                pageStates.SaveableStateProvider(shown) {
-                    when (shown) {
-                        SettingsPage.ROOT -> PageScaffold(title = "设置", listState = listState, floatingHeader = true) { padding ->
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(
-                                    start = AbSpacing.page,
-                                    end = AbSpacing.page,
-                                    top = padding.calculateTopPadding(),
-                                    bottom = padding.calculateBottomPadding(),
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(AbCardDensity.gap),
+                item {
+                    SettingsNavigationGroup(
+                        title = "账本",
+                        links = listOf(
+                            SettingsLink(
+                                "记账周期",
+                                AbIcons.Clock,
+                                trailingText = "每月${monthStartDay}日",
+                                selected = highlightedSection == SettingsPage.LEDGER_PERIOD,
+                            ) { onSelectSection(SettingsPage.LEDGER_PERIOD) },
+                            SettingsLink(
+                                "分类",
+                                AbIcons.Tag,
+                                selected = highlightedSection == SettingsPage.CATEGORIES,
+                            ) { onSelectSection(SettingsPage.CATEGORIES) },
+                            SettingsLink(
+                                "资产",
+                                AbIcons.Wallet,
+                                selected = highlightedSection == SettingsPage.ASSETS,
+                            ) { onSelectSection(SettingsPage.ASSETS) },
+                            SettingsLink(
+                                "记录历史",
+                                AbIcons.Clock,
+                                trailingText = if (historyReady && pendingCount > 0) "$pendingCount 待处理" else null,
+                                selected = highlightedSection == SettingsPage.PENDING,
+                            ) { onSelectSection(SettingsPage.PENDING) },
+                        ),
+                    )
+                }
+                item {
+                    SettingsNavigationGroup(
+                        title = "自动记账",
+                        links = listOf(
+                            SettingsLink(
+                                "自动记账",
+                                AbIcons.Accessibility,
+                                trailingText = health.shortStatus,
+                                selected = highlightedSection == SettingsPage.AUTOMATION,
+                            ) { onSelectSection(SettingsPage.AUTOMATION) },
+                            SettingsLink(
+                                "备注",
+                                AbIcons.Note,
+                                selected = highlightedSection == SettingsPage.NOTE,
+                            ) { onSelectSection(SettingsPage.NOTE) },
+                        ),
+                    )
+                }
+                item {
+                    SettingsNavigationGroup(
+                        title = "数据与应用",
+                        links = listOf(
+                            SettingsLink(
+                                "迁移与备份",
+                                AbIcons.Export,
+                                selected = highlightedSection == SettingsPage.IMPORT_EXPORT,
+                            ) { onSelectSection(SettingsPage.IMPORT_EXPORT) },
+                            SettingsLink(
+                                "外观",
+                                AbIcons.Settings,
+                                selected = highlightedSection == SettingsPage.APPEARANCE,
+                            ) { onSelectSection(SettingsPage.APPEARANCE) },
+                            SettingsLink(
+                                "关于",
+                                AbIcons.Info,
+                                trailingText = appVersion.ifBlank { null },
+                                selected = highlightedSection == SettingsPage.ABOUT,
+                            ) { onSelectSection(SettingsPage.ABOUT) },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun DetailDestination(shown: SettingsPage) {
+        when (shown) {
+            SettingsPage.ROOT -> DirectoryColumn(
+                modifier = Modifier.fillMaxWidth(),
+                highlightedSection = null,
+                onSelectSection = ::navigate,
+            )
+
+            SettingsPage.LEDGER_PERIOD -> LedgerPeriodPage(back)
+
+            SettingsPage.AUTOMATION -> AutomationPage(
+                enabled = enabled,
+                health = health,
+                autoConfirm = autoConfirm,
+                islandConfirm = islandConfirm,
+                islandSupported = Build.VERSION.SDK_INT >= 26,
+                accessibilityAuthorized = healthInput.accessibilityAuthorized,
+                accessibilityBound = healthInput.accessibilityBound,
+                overlayGranted = overlayGranted,
+                appCount = whitelist.size,
+                learnedCount = ruleState.learned.size,
+                onBack = back,
+                onAction = ::handleHealthAction,
+                onToggleEnabled = { CaptureModeManager.setEnabled(context, it) },
+                onToggleConfirm = { autoConfirm = it; settings.autoConfirm = it },
+                onToggleIsland = { islandConfirm = it; settings.islandConfirmEnabled = it },
+                onNavigate = { navigate(automationPageFor(it)) },
+            )
+
+            SettingsPage.BACKGROUND -> BackgroundKeepAlivePage(
+                notifyGranted = notifyGranted,
+                onNotifyGranted = { notifyGranted = it },
+                onBack = back,
+            )
+
+            SettingsPage.APPS, SettingsPage.LEARNING, SettingsPage.MEALS -> RecognitionRulesPage(
+                section = when (shown) {
+                    SettingsPage.LEARNING -> RecognitionRuleSection.LEARNING
+                    SettingsPage.MEALS -> RecognitionRuleSection.MEALS
+                    else -> RecognitionRuleSection.APPS
+                },
+                whitelist = whitelist,
+                onBack = back,
+                onToggleApp = { pkg ->
+                    settings.setSupported(pkg, pkg !in whitelist)
+                    whitelist = settings.whitelist
+                    applyKit()
+                },
+            )
+
+            SettingsPage.NOTE -> NoteFillRulesPage(
+                onBack = back,
+                onOpenTemplate = { navigate(SettingsPage.NOTE_TEMPLATE) },
+            )
+            SettingsPage.NOTE_TEMPLATE -> NoteTemplatePage(onBack = back)
+
+            SettingsPage.IMPORT_EXPORT -> SettingsMenuPage(
+                title = "迁移与备份",
+                onBack = back,
+                groups = listOf(
+                    "备份与迁移" to listOf(
+                        SettingsLink("云备份", AbIcons.Layers) { navigate(SettingsPage.CLOUD_BACKUP) },
+                        SettingsLink("钱迹账单", AbIcons.Export) { navigate(SettingsPage.QIANJI_IMPORT) },
+                        SettingsLink("导出到 iCost", AbIcons.Export) { navigate(SettingsPage.EXPORT_CSV) },
+                        SettingsLink("本地备份文件", AbIcons.Layers) { navigate(SettingsPage.BACKUP) },
+                    ),
+                ),
+            )
+
+            SettingsPage.CATEGORIES -> SettingsMenuPage(
+                title = "分类",
+                onBack = back,
+                groups = listOf(
+                    "收支分类" to listOf(
+                        SettingsLink("支出分类", AbIcons.Tag) { navigate(SettingsPage.EXPENSE_CATEGORIES) },
+                        SettingsLink("收入分类", AbIcons.Tag) { navigate(SettingsPage.INCOME_CATEGORIES) },
+                    ),
+                ),
+            )
+            SettingsPage.EXPENSE_CATEGORIES -> LedgerConfigPage(onBack = back, fixedTab = 0)
+            SettingsPage.INCOME_CATEGORIES -> LedgerConfigPage(onBack = back, fixedTab = 1)
+
+            SettingsPage.ASSETS -> AssetsScreen(onBack = back)
+            SettingsPage.PENDING -> RecognitionHistoryScreen(
+                onBack = back,
+                onDetailVisibilityChanged = { historyDetailVisible = it },
+            )
+
+            SettingsPage.CLOUD_BACKUP, SettingsPage.LEDGER_BACKUPS, SettingsPage.CLOUD_BACKUP_MANAGE -> CloudBackupPage(
+                destination = when (shown) {
+                    SettingsPage.LEDGER_BACKUPS -> CloudBackupDestination.HISTORY
+                    SettingsPage.CLOUD_BACKUP_MANAGE -> CloudBackupDestination.CONNECTION
+                    else -> CloudBackupDestination.HOME
+                },
+                onBack = back,
+                onOpenHistory = { navigate(SettingsPage.LEDGER_BACKUPS) },
+                onOpenConnection = { navigate(SettingsPage.CLOUD_BACKUP_MANAGE) },
+                onOpenLocalFiles = { navigate(SettingsPage.BACKUP) },
+            )
+
+            SettingsPage.QIANJI_IMPORT -> QianjiImportPage(back)
+            SettingsPage.EXPORT_CSV -> ExportPage(
+                onBack = back,
+                onOpenHelp = { navigate(SettingsPage.EXPORT_HELP) },
+            )
+            SettingsPage.EXPORT_HELP -> SettingsContentPage("导入说明", back) {
+                InsetGroup {
+                    ListRow(title = "1 · 对齐名称", subtitle = "分类和账户名需与 iCost 对应，转账另一账户在 iCost 内补选。")
+                    ListRow(title = "2 · 导出分享", subtitle = "选择周期范围生成 CSV 并分享到 iCost。")
+                    ListRow(title = "3 · 退款限制", subtitle = "iCost 不支持退款，含退款的范围请改用完整备份。")
+                }
+            }
+
+            SettingsPage.BACKUP -> BackupPage(
+                onBack = back,
+                onRestored = { snap ->
+                    if (snap != null) BackupStore.applySettings(context, snap)
+                    whitelist = settings.whitelist
+                    autoConfirm = settings.autoConfirm
+                    CaptureModeManager.reconcile(context)
+                    applyKit()
+                },
+            )
+
+            SettingsPage.APPEARANCE -> AppearancePage(
+                onBack = back,
+                onOpenLiquidGlass = { navigate(SettingsPage.LIQUID_GLASS) },
+                onOpenWidgets = { navigate(SettingsPage.WIDGETS) },
+            )
+            SettingsPage.LIQUID_GLASS -> LiquidGlassSettingsPage(onBack = back)
+            SettingsPage.WIDGETS -> WidgetsSettingsPage(onBack = back)
+            SettingsPage.ABOUT -> AppUpdatePage(back, onOpenDebug = { navigate(SettingsPage.PAGE_DEBUG) })
+            SettingsPage.PAGE_DEBUG -> PageDebugPage(onBack = back)
+        }
+    }
+
+    if (isDualPane) {
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.width(300.dp).fillMaxHeight()) {
+                DirectoryColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    highlightedSection = activeSection,
+                    onSelectSection = { target ->
+                        invalidateNavigation()
+                        previews.clear()
+                        directEntry = false
+                        pagePath = listOf(SettingsPage.ROOT, target)
+                    },
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                BackSurface(
+                    enabled = detailPath.size > 1 && !(detailActivePage == SettingsPage.PENDING && historyDetailVisible),
+                    onBack = ::returnToParent,
+                    routeKey = detailPath,
+                    contentReady = rightContentReady,
+                    preview = previews[detailPath.dropLast(1).lastOrNull()],
+                    pixels = backPixels,
+                    onPredictiveCommit = { predictiveSnapEpoch++ },
+                ) {
+                    val predictiveCommit = LocalPredictiveBackCommit.current
+                    key(predictiveSnapEpoch) {
+                        rightTransition.AnimatedContent(
+                            modifier = Modifier.fillMaxSize().clipToBounds(),
+                            transitionSpec = {
+                                liquidNavigationTransition(
+                                    goingBack = targetState.size < initialState.size,
+                                    reduceMotion = reduceMotion,
+                                    predictiveCommit = predictiveCommit,
+                                )
+                            },
+                        ) { shownPath ->
+                            val shown = shownPath.last()
+                            CompositionLocalProvider(
+                                LocalBackActive provides (shownPath == detailPath),
+                                LocalPageBackManaged provides true,
+                                LocalSettingsRootExitGate provides rootExitGate,
                             ) {
-                                item {
-                                    SettingsNavigationGroup(
-                                        title = "账本",
-                                        links = listOf(
-                                            SettingsLink("记账周期", AbIcons.Clock, trailingText = "每月${rememberMonthStartDay()}日") {
-                                                navigate(SettingsPage.LEDGER_PERIOD)
-                                            },
-                                            SettingsLink("分类", AbIcons.Tag) { navigate(SettingsPage.CATEGORIES) },
-                                            SettingsLink("资产", AbIcons.Wallet) { navigate(SettingsPage.ASSETS) },
-                                            SettingsLink(
-                                                "记录历史",
-                                                AbIcons.Clock,
-                                                trailingText = if (historyReady && pendingCount > 0) "$pendingCount 待处理" else null,
-                                            ) { navigate(SettingsPage.PENDING) },
-                                        ),
-                                    )
-                                }
-                                item {
-                                    SettingsNavigationGroup(
-                                        title = "自动记账",
-                                        links = listOf(
-                                            SettingsLink("自动记账", AbIcons.Accessibility, trailingText = health.shortStatus) {
-                                                navigate(SettingsPage.AUTOMATION)
-                                            },
-                                            SettingsLink("备注", AbIcons.Note) { navigate(SettingsPage.NOTE) },
-                                        ),
-                                    )
-                                }
-                                item {
-                                    SettingsNavigationGroup(
-                                        title = "数据与应用",
-                                        links = listOf(
-                                            SettingsLink("迁移与备份", AbIcons.Export) { navigate(SettingsPage.IMPORT_EXPORT) },
-                                            SettingsLink("外观", AbIcons.Settings) { navigate(SettingsPage.APPEARANCE) },
-                                            SettingsLink("关于", AbIcons.Info, trailingText = appVersion.ifBlank { null }) {
-                                                navigate(SettingsPage.ABOUT)
-                                            },
-                                        ),
-                                    )
+                                pageStates.SaveableStateProvider(shown) {
+                                    DetailDestination(shown)
                                 }
                             }
                         }
-
-                        SettingsPage.LEDGER_PERIOD -> LedgerPeriodPage(back)
-
-                        SettingsPage.AUTOMATION -> AutomationPage(
-                            enabled = enabled,
-                            health = health,
-                            autoConfirm = autoConfirm,
-                            islandConfirm = islandConfirm,
-                            islandSupported = Build.VERSION.SDK_INT >= 26,
-                            accessibilityAuthorized = healthInput.accessibilityAuthorized,
-                            accessibilityBound = healthInput.accessibilityBound,
-                            overlayGranted = overlayGranted,
-                            appCount = whitelist.size,
-                            learnedCount = ruleState.learned.size,
-                            onBack = back,
-                            onAction = ::handleHealthAction,
-                            onToggleEnabled = { CaptureModeManager.setEnabled(context, it) },
-                            onToggleConfirm = { autoConfirm = it; settings.autoConfirm = it },
-                            onToggleIsland = { islandConfirm = it; settings.islandConfirmEnabled = it },
-                            onNavigate = { navigate(automationPageFor(it)) },
-                        )
-
-                        SettingsPage.BACKGROUND -> BackgroundKeepAlivePage(
-                            notifyGranted = notifyGranted,
-                            onNotifyGranted = { notifyGranted = it },
-                            onBack = back,
-                        )
-
-                        SettingsPage.APPS, SettingsPage.LEARNING, SettingsPage.MEALS -> RecognitionRulesPage(
-                            section = when (shown) {
-                                SettingsPage.LEARNING -> RecognitionRuleSection.LEARNING
-                                SettingsPage.MEALS -> RecognitionRuleSection.MEALS
-                                else -> RecognitionRuleSection.APPS
-                            },
-                            whitelist = whitelist,
-                            onBack = back,
-                            onToggleApp = { pkg ->
-                                settings.setSupported(pkg, pkg !in whitelist)
-                                whitelist = settings.whitelist
-                                applyKit()
-                            },
-                        )
-
-                        SettingsPage.NOTE -> NoteFillRulesPage(
-                            onBack = back,
-                            onOpenTemplate = { navigate(SettingsPage.NOTE_TEMPLATE) },
-                        )
-                        SettingsPage.NOTE_TEMPLATE -> NoteTemplatePage(onBack = back)
-
-                        SettingsPage.IMPORT_EXPORT -> SettingsMenuPage(
-                            title = "迁移与备份",
-                            onBack = back,
-                            groups = listOf(
-                                "备份与迁移" to listOf(
-                                    SettingsLink("云备份", AbIcons.Layers) { navigate(SettingsPage.CLOUD_BACKUP) },
-                                    SettingsLink("钱迹账单", AbIcons.Export) { navigate(SettingsPage.QIANJI_IMPORT) },
-                                    SettingsLink("导出到 iCost", AbIcons.Export) { navigate(SettingsPage.EXPORT_CSV) },
-                                    SettingsLink("本地备份文件", AbIcons.Layers) { navigate(SettingsPage.BACKUP) },
-                                ),
-                            ),
-                        )
-
-                        SettingsPage.CATEGORIES -> SettingsMenuPage(
-                            title = "分类",
-                            onBack = back,
-                            groups = listOf(
-                                "收支分类" to listOf(
-                                    SettingsLink("支出分类", AbIcons.Tag) { navigate(SettingsPage.EXPENSE_CATEGORIES) },
-                                    SettingsLink("收入分类", AbIcons.Tag) { navigate(SettingsPage.INCOME_CATEGORIES) },
-                                ),
-                            ),
-                        )
-                        SettingsPage.EXPENSE_CATEGORIES -> LedgerConfigPage(onBack = back, fixedTab = 0)
-                        SettingsPage.INCOME_CATEGORIES -> LedgerConfigPage(onBack = back, fixedTab = 1)
-
-                        SettingsPage.ASSETS -> AssetsScreen(onBack = back)
-                        SettingsPage.PENDING -> RecognitionHistoryScreen(
-                            onBack = back,
-                            onDetailVisibilityChanged = { historyDetailVisible = it },
-                        )
-
-                        SettingsPage.CLOUD_BACKUP, SettingsPage.LEDGER_BACKUPS, SettingsPage.CLOUD_BACKUP_MANAGE -> CloudBackupPage(
-                            destination = when (shown) {
-                                SettingsPage.LEDGER_BACKUPS -> CloudBackupDestination.HISTORY
-                                SettingsPage.CLOUD_BACKUP_MANAGE -> CloudBackupDestination.CONNECTION
-                                else -> CloudBackupDestination.HOME
-                            },
-                            onBack = back,
-                            onOpenHistory = { navigate(SettingsPage.LEDGER_BACKUPS) },
-                            onOpenConnection = { navigate(SettingsPage.CLOUD_BACKUP_MANAGE) },
-                            onOpenLocalFiles = { navigate(SettingsPage.BACKUP) },
-                        )
-
-                        SettingsPage.QIANJI_IMPORT -> QianjiImportPage(back)
-                        SettingsPage.EXPORT_CSV -> ExportPage(
-                            onBack = back,
-                            onOpenHelp = { navigate(SettingsPage.EXPORT_HELP) },
-                        )
-                        SettingsPage.EXPORT_HELP -> SettingsContentPage("导入说明", back) {
-                            InsetGroup {
-                                ListRow(title = "1 · 对齐名称", subtitle = "分类和账户名需与 iCost 对应，转账另一账户在 iCost 内补选。")
-                                ListRow(title = "2 · 导出分享", subtitle = "选择周期范围生成 CSV 并分享到 iCost。")
-                                ListRow(title = "3 · 退款限制", subtitle = "iCost 不支持退款，含退款的范围请改用完整备份。")
-                            }
-                        }
-
-                        SettingsPage.BACKUP -> BackupPage(
-                            onBack = back,
-                            onRestored = { snap ->
-                                if (snap != null) BackupStore.applySettings(context, snap)
-                                whitelist = settings.whitelist
-                                autoConfirm = settings.autoConfirm
-                                CaptureModeManager.reconcile(context)
-                                applyKit()
-                            },
-                        )
-
-                        SettingsPage.APPEARANCE -> AppearancePage(
-                            onBack = back,
-                            onOpenLiquidGlass = { navigate(SettingsPage.LIQUID_GLASS) },
-                            onOpenWidgets = { navigate(SettingsPage.WIDGETS) },
-                        )
-                        SettingsPage.LIQUID_GLASS -> LiquidGlassSettingsPage(onBack = back)
-                        SettingsPage.WIDGETS -> WidgetsSettingsPage(onBack = back)
-                        SettingsPage.ABOUT -> AppUpdatePage(back, onOpenDebug = { navigate(SettingsPage.PAGE_DEBUG) })
-                        SettingsPage.PAGE_DEBUG -> PageDebugPage(onBack = back)
                     }
                 }
             }
         }
+    } else {
+        BackSurface(
+            enabled = page != SettingsPage.ROOT && !(page == SettingsPage.PENDING && historyDetailVisible),
+            onBack = ::returnToParent,
+            routeKey = pagePath,
+            contentReady = contentReady,
+            preview = previews[pagePath.dropLast(1).lastOrNull()],
+            pixels = backPixels,
+            onPredictiveCommit = { predictiveSnapEpoch++ },
+        ) {
+            val predictiveCommit = LocalPredictiveBackCommit.current
+            key(predictiveSnapEpoch) {
+                pageTransition.AnimatedContent(
+                    modifier = Modifier.fillMaxSize().clipToBounds(),
+                    transitionSpec = {
+                        liquidNavigationTransition(
+                            goingBack = targetState.size < initialState.size,
+                            reduceMotion = reduceMotion,
+                            predictiveCommit = predictiveCommit,
+                        )
+                    },
+                ) { shownPath ->
+                    val shown = shownPath.last()
+                    CompositionLocalProvider(
+                        LocalBackActive provides (shownPath == pagePath),
+                        LocalPageBackManaged provides true,
+                        LocalSettingsRootExitGate provides rootExitGate,
+                    ) {
+                        pageStates.SaveableStateProvider(shown) {
+                            DetailDestination(shown)
+                        }
+                    }
+                }
+            }
         }
     }
 }

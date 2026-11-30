@@ -166,6 +166,7 @@ object CloudBackupCoordinator {
         CloudBackupIdentity.clearPending(context)
         RuleSyncSettings.save(context, config.copy(spaceId = "", epoch = "", deviceId = "", initialMergePending = false))
         RuleSyncSecrets.clearToken(context)
+        io.github.mymoney.data.ledgersync.LedgerSyncSettings.clearSharedBinding(context)
         CloudBackupSession.reset()
         TsnetSession.shutdown()
     } }

@@ -28,9 +28,9 @@ android {
         File(System.getProperty("user.home"), ".app-keys/mymoney/keystore.properties"),
         File(System.getProperty("user.home"), ".mymoney-keys/keystore.properties"),
     ).firstOrNull { it.exists() }
-    val keystoreProps: Properties? = if (keystoreFile.exists()) {
-        Properties().apply { keystoreFile.inputStream().use { stream -> load(stream) } }
-    } else null
+    val keystoreProps: Properties? = keystoreFile?.let { file ->
+        Properties().apply { file.inputStream().use { stream -> load(stream) } }
+    }
 
     signingConfigs {
         if (keystoreProps != null) {

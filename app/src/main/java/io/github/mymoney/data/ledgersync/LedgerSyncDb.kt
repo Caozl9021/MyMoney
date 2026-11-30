@@ -12,6 +12,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * W2 账本副本同步的独立库 ledger-sync.db。
@@ -56,6 +58,17 @@ data class LedgerConflictEntity(
     @ColumnInfo(name = "remote_device") val remoteDevice: String? = null,
     @ColumnInfo(name = "remote_updated_at") val remoteUpdatedAt: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "base_payload_json") val basePayloadJson: String? = null,
+    @ColumnInfo(name = "conflict_reason") val conflictReason: String? = null,
+)
+
+@Entity(tableName = "ledger_item_revisions")
+data class LedgerItemRevisionEntity(
+    @PrimaryKey @ColumnInfo(name = "item_id") val itemId: String,
+    @ColumnInfo(name = "item_kind") val itemKind: String,
+    val revision: Long,
+    @ColumnInfo(name = "base_payload_json") val basePayloadJson: String? = null,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = 0L,
 )
 
 @Entity(tableName = "ledger_sync_state")
@@ -108,8 +121,8 @@ interface LedgerOutboxDao {
     @Query("DELETE FROM ledger_outbox WHERE item_id = :itemId")
     suspend fun deleteByItem(itemId: String)
 
-    /** 手动全量备份成功后，清理已被新快照覆盖的待推项。 */
-    @Query("DELETE FROM ledger_outbox WHERE created_at <= :cutoff")
+    /** 手动全量备份成功后，清理已被新快照覆盖的待推项（保留冲突失败项）。 */
+    @Query("DELETE FROM ledger_outbox WHERE status = 'pending' AND created_at <= :cutoff")
     suspend fun deleteCreatedBefore(cutoff: Long)
 
     @Query("DELETE FROM ledger_outbox")
@@ -149,25 +162,73 @@ interface LedgerSyncStateDao {
     suspend fun setInitialMergeDone(done: Boolean)
 }
 
+@Dao
+interface LedgerItemRevisionDao {
+    @Query("SELECT * FROM ledger_item_revisions WHERE item_id = :itemId LIMIT 1")
+    suspend fun get(itemId: String): LedgerItemRevisionEntity?
+
+    @Query("SELECT * FROM ledger_item_revisions")
+    suspend fun all(): List<LedgerItemRevisionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: LedgerItemRevisionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<LedgerItemRevisionEntity>)
+
+    @Query("DELETE FROM ledger_item_revisions WHERE item_id = :itemId")
+    suspend fun delete(itemId: String)
+
+    @Query("DELETE FROM ledger_item_revisions")
+    suspend fun clearAll()
+}
+
 @Database(
-    entities = [LedgerOutboxEntity::class, LedgerConflictEntity::class, LedgerSyncStateEntity::class],
-    version = 1,
+    entities = [
+        LedgerOutboxEntity::class,
+        LedgerConflictEntity::class,
+        LedgerSyncStateEntity::class,
+        LedgerItemRevisionEntity::class,
+    ],
+    version = 2,
     exportSchema = false,
 )
 abstract class LedgerSyncDb : RoomDatabase() {
     abstract fun outbox(): LedgerOutboxDao
     abstract fun conflicts(): LedgerConflictDao
     abstract fun state(): LedgerSyncStateDao
+    abstract fun revisions(): LedgerItemRevisionDao
 
     companion object {
         @Volatile private var instance: LedgerSyncDb? = null
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ledger_item_revisions (
+                        item_id TEXT NOT NULL PRIMARY KEY,
+                        item_kind TEXT NOT NULL,
+                        revision INTEGER NOT NULL,
+                        base_payload_json TEXT,
+                        updated_at INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("ALTER TABLE ledger_conflicts ADD COLUMN base_payload_json TEXT")
+                db.execSQL("ALTER TABLE ledger_conflicts ADD COLUMN conflict_reason TEXT")
+            }
+        }
 
         fun get(context: Context): LedgerSyncDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 LedgerSyncDb::class.java,
                 "ledger-sync.db",
-            ).build().also { instance = it }
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
+                .also { instance = it }
         }
     }
 }

@@ -1,5 +1,6 @@
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -8,6 +9,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::auth::{sha256_bytes, CurrentDevice};
+use crate::backup::storage::{latest_backup_metadata, stream_verified_backup_file};
 use crate::error::{python_json_dumps_sorted_compact, ApiJson, AppError};
 use crate::state::AppState;
 
@@ -80,6 +82,20 @@ pub struct LedgerPushRequest {
 pub struct ImportSourceQuery {
     pub source_device_id: String,
     pub source_ledger_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBaseBackupQuery {
+    pub ledger_id: String,
+    #[serde(default)]
+    pub backup_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedLeaveQuery {
+    pub ledger_id: String,
 }
 
 fn parse_uuid(value: &str) -> Result<Uuid, AppError> {
@@ -328,22 +344,105 @@ pub async fn push(
         .fetch_optional(&mut *tx)
         .await?;
 
-        let current_revision: i64 = match current {
-            Some(ref r) => r.try_get("revision")?,
-            None => 0,
+        let last_change = if current.is_none() {
+            sqlx::query(
+                r#"SELECT revision, device_id, operation, snapshot
+                   FROM ledger_changes
+                   WHERE space_id=$1 AND ledger_id=$2 AND item_id=$3
+                   ORDER BY revision DESC LIMIT 1"#,
+            )
+            .bind(device.space_id)
+            .bind(ledger_id)
+            .bind(&item.item_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
         };
 
-        // 单真源实时投射（个人云备份）：该账本属于本设备（ledger_id == device_id），或上一次
-        // 写入者就是本设备时，允许最新写入胜出（LWW）。这样重装/清缓存后 baseRevision 不一致
-        // 不会把自己的 Outbox 卡成 conflict。
-        let same_source = ledger_id == device.device_id
-            || match current {
-                Some(ref r) => {
-                    r.try_get::<Option<Uuid>, _>("updated_by").unwrap_or(None)
-                        == Some(device.device_id)
+        let current_revision: i64 = match current {
+            Some(ref r) => r.try_get("revision")?,
+            None => match last_change {
+                Some(ref lc) => lc.try_get("revision")?,
+                None => 0,
+            },
+        };
+
+        let last_change_op: Option<String> = match last_change {
+            Some(ref lc) => Some(lc.try_get("operation")?),
+            None => None,
+        };
+        let last_change_snap: Option<Value> = match last_change {
+            Some(ref lc) => Some(lc.try_get("snapshot")?),
+            None => None,
+        };
+
+        // 幂等删除优先：远端已处于删除墓碑态时，任意设备再推 delete 均视为已应用，避免无意义冲突。
+        if item.operation == "delete" {
+            if let Some(ref r) = current {
+                let prev_del: Option<DateTime<Utc>> = r.try_get("deleted_at")?;
+                if prev_del.is_some() {
+                    let result = json!({
+                        "status": "ok",
+                        "operationId": item.operation_id,
+                        "itemId": item.item_id,
+                        "itemKind": r.try_get::<String, _>("item_kind")?,
+                        "revision": current_revision,
+                        "snapshot": snapshot_row(r)?,
+                    });
+                    record_ledger_result(
+                        &mut tx,
+                        device.space_id,
+                        device.device_id,
+                        ledger_id,
+                        item,
+                        &req_hash,
+                        &result,
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    results.push(result);
+                    continue;
                 }
-                None => false,
-            };
+            } else if last_change_op.as_deref() == Some("delete") {
+                let snap = last_change_snap.clone().unwrap_or_else(|| json!({}));
+                let result = json!({
+                    "status": "ok",
+                    "operationId": item.operation_id,
+                    "itemId": item.item_id,
+                    "itemKind": item.item_kind,
+                    "revision": current_revision,
+                    "snapshot": snap,
+                });
+                record_ledger_result(
+                    &mut tx,
+                    device.space_id,
+                    device.device_id,
+                    ledger_id,
+                    item,
+                    &req_hash,
+                    &result,
+                )
+                .await?;
+                tx.commit().await?;
+                results.push(result);
+                continue;
+            }
+        }
+
+        // 多设备共享账本乐观锁：
+        // 仅当当前行（或最近一条 ledger_changes 记录）的写入者正是本设备时允许同源 Fast-Forward；
+        // 若此前从未被增量修改过（例如只存在于基准全量备份中的老账单），同空间任意设备均可发起首次改/删。
+        let never_touched = current.is_none() && last_change.is_none();
+        let same_source = match current {
+            Some(ref r) => {
+                r.try_get::<Option<Uuid>, _>("updated_by").unwrap_or(None) == Some(device.device_id)
+            }
+            None => match last_change {
+                Some(ref lc) => lc.try_get::<Uuid, _>("device_id").ok() == Some(device.device_id),
+                None => true,
+            },
+        };
         let content_not_older = match current {
             Some(ref r) => {
                 let existing: Option<i64> = r.try_get("content_updated_at").unwrap_or(None);
@@ -352,14 +451,23 @@ pub async fn push(
                     _ => true,
                 }
             }
-            None => true,
+            None => match last_change_snap {
+                Some(ref snap) => {
+                    let existing = snap.get("contentUpdatedAt").and_then(|v| v.as_i64());
+                    match (item.content_updated_at, existing) {
+                        (Some(incoming), Some(current)) => incoming >= current,
+                        _ => true,
+                    }
+                }
+                None => true,
+            },
         };
-        let fast_forward = same_source && content_not_older;
+        let fast_forward = never_touched || (same_source && content_not_older);
 
         if item.base_revision != current_revision && !fast_forward {
             let remote = match current {
                 Some(ref r) => Some(snapshot_row(r)?),
-                None => None,
+                None => last_change_snap.clone(),
             };
             let result = json!({
                 "status": "conflict",
@@ -387,31 +495,8 @@ pub async fn push(
         let (payload, item_kind, deleted_at): (Value, String, Option<DateTime<Utc>>) =
             if item.operation == "delete" {
                 match current {
-                    // 仅存在于基准快照里的老账单：直接落一条墓碑，Web Overlay 据此剔除。
+                    // 仅存在于基准快照里的老账单（或同源/已见最新版本后的清理行）：直接落一条墓碑。
                     None => {
-                        if !same_source {
-                            let result = json!({
-                                "status": "conflict",
-                                "operationId": item.operation_id,
-                                "itemId": item.item_id,
-                                "baseRevision": item.base_revision,
-                                "remoteRevision": current_revision,
-                                "remote": null,
-                            });
-                            record_ledger_result(
-                                &mut tx,
-                                device.space_id,
-                                device.device_id,
-                                ledger_id,
-                                item,
-                                &req_hash,
-                                &result,
-                            )
-                            .await?;
-                            tx.commit().await?;
-                            results.push(result);
-                            continue;
-                        }
                         let sync_id = item
                             .payload
                             .as_ref()
@@ -430,61 +515,11 @@ pub async fn push(
                             Some(Utc::now()),
                         )
                     }
-                    Some(ref r) => {
-                        let prev_del: Option<DateTime<Utc>> = r.try_get("deleted_at")?;
-                        if prev_del.is_some() {
-                            if same_source {
-                                // 幂等删除：本设备重复推送同一墓碑直接视为已应用。
-                                let result = json!({
-                                    "status": "ok",
-                                    "operationId": item.operation_id,
-                                    "itemId": item.item_id,
-                                    "itemKind": r.try_get::<String, _>("item_kind")?,
-                                    "revision": current_revision,
-                                    "snapshot": snapshot_row(r)?,
-                                });
-                                record_ledger_result(
-                                    &mut tx,
-                                    device.space_id,
-                                    device.device_id,
-                                    ledger_id,
-                                    item,
-                                    &req_hash,
-                                    &result,
-                                )
-                                .await?;
-                                tx.commit().await?;
-                                results.push(result);
-                                continue;
-                            }
-                            let result = json!({
-                                "status": "conflict",
-                                "operationId": item.operation_id,
-                                "itemId": item.item_id,
-                                "baseRevision": item.base_revision,
-                                "remoteRevision": current_revision,
-                                "remote": snapshot_row(r)?,
-                            });
-                            record_ledger_result(
-                                &mut tx,
-                                device.space_id,
-                                device.device_id,
-                                ledger_id,
-                                item,
-                                &req_hash,
-                                &result,
-                            )
-                            .await?;
-                            tx.commit().await?;
-                            results.push(result);
-                            continue;
-                        }
-                        (
-                            r.try_get("payload")?,
-                            r.try_get("item_kind")?,
-                            Some(Utc::now()),
-                        )
-                    }
+                    Some(ref r) => (
+                        r.try_get("payload")?,
+                        r.try_get("item_kind")?,
+                        Some(Utc::now()),
+                    ),
                 }
             } else {
                 if let Some(ref r) = current {
@@ -513,6 +548,32 @@ pub async fn push(
                         results.push(result);
                         continue;
                     }
+                } else if last_change_op.as_deref() == Some("delete")
+                    && item.operation != "restore"
+                    && !same_source
+                {
+                    let result = json!({
+                        "status": "conflict",
+                        "operationId": item.operation_id,
+                        "itemId": item.item_id,
+                        "baseRevision": item.base_revision,
+                        "remoteRevision": current_revision,
+                        "remote": last_change_snap.clone(),
+                        "error": "remote_deleted",
+                    });
+                    record_ledger_result(
+                        &mut tx,
+                        device.space_id,
+                        device.device_id,
+                        ledger_id,
+                        item,
+                        &req_hash,
+                        &result,
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    results.push(result);
+                    continue;
                 }
                 (
                     item.payload.clone().unwrap_or(Value::Null),
@@ -817,4 +878,179 @@ pub async fn import_source(
         "sourceRevision": revision,
         "items": items,
     })))
+}
+
+pub async fn shared_sources(
+    State(state): State<AppState>,
+    device: CurrentDevice,
+) -> Result<Json<Value>, AppError> {
+    let _ = load_space(&state, device.space_id).await?;
+    let self_row = sqlx::query("SELECT name FROM devices WHERE space_id=$1 AND id=$2")
+        .bind(device.space_id)
+        .bind(device.device_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let self_name: String = self_row
+        .and_then(|r| r.try_get::<String, _>("name").ok())
+        .unwrap_or_default();
+
+    let rows = sqlx::query(
+        r#"SELECT id, name, last_seen_at
+           FROM devices
+           WHERE space_id=$1 AND id<>$2 AND revoked_at IS NULL AND archived_at IS NULL
+           ORDER BY last_seen_at DESC NULLS LAST, created_at ASC"#,
+    )
+    .bind(device.space_id)
+    .bind(device.device_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut sources = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let dev_id: Uuid = r.try_get("id")?;
+        let dev_name: String = r.try_get("name")?;
+        let last_seen_at: Option<DateTime<Utc>> = r.try_get("last_seen_at")?;
+        let latest_backup = latest_backup_metadata(&state.pool, device.space_id, dev_id).await?;
+        let overlay_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ledger_items WHERE space_id=$1 AND ledger_id=$2 AND deleted_at IS NULL",
+        )
+        .bind(device.space_id)
+        .bind(dev_id)
+        .fetch_one(&state.pool)
+        .await?;
+        let server_rev = ledger_revision(&state.pool, device.space_id, dev_id).await?;
+        sources.push(json!({
+            "deviceId": dev_id.to_string(),
+            "deviceName": dev_name,
+            "ledgerId": dev_id.to_string(),
+            "serverRevision": server_rev,
+            "overlayItemCount": overlay_count,
+            "lastSeenAt": last_seen_at.map(|t| t.to_rfc3339()),
+            "latestBackup": latest_backup,
+        }));
+    }
+
+    let peer_rows = sqlx::query(
+        r#"SELECT d.id, d.name, c.updated_at
+           FROM ledger_device_cursors c
+           JOIN devices d ON d.space_id = c.space_id AND d.id = c.device_id
+           WHERE c.space_id = $1
+             AND c.ledger_id = $2
+             AND c.device_id <> $2
+             AND d.revoked_at IS NULL
+             AND d.archived_at IS NULL
+           ORDER BY c.updated_at DESC, d.created_at ASC"#,
+    )
+    .bind(device.space_id)
+    .bind(device.device_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut shared_peers = Vec::with_capacity(peer_rows.len());
+    for pr in &peer_rows {
+        let peer_id: Uuid = pr.try_get("id")?;
+        let peer_name: String = pr.try_get("name")?;
+        let last_sync_at: DateTime<Utc> = pr.try_get("updated_at")?;
+        shared_peers.push(json!({
+            "deviceId": peer_id.to_string(),
+            "deviceName": peer_name,
+            "lastSyncAt": last_sync_at.to_rfc3339(),
+        }));
+    }
+
+    Ok(Json(json!({
+        "protocolVersion": state.settings.protocol_version,
+        "spaceId": device.space_id.to_string(),
+        "selfDeviceId": device.device_id.to_string(),
+        "selfDeviceName": self_name,
+        "sources": sources,
+        "sharedPeers": shared_peers,
+    })))
+}
+
+pub async fn shared_leave(
+    State(state): State<AppState>,
+    device: CurrentDevice,
+    Query(query): Query<SharedLeaveQuery>,
+) -> Result<Json<Value>, AppError> {
+    let ledger_id = parse_uuid(&query.ledger_id)?;
+    let _ = load_space(&state, device.space_id).await?;
+    let removed = if ledger_id != device.device_id {
+        sqlx::query(
+            "DELETE FROM ledger_device_cursors WHERE space_id=$1 AND device_id=$2 AND ledger_id=$3",
+        )
+        .bind(device.space_id)
+        .bind(device.device_id)
+        .bind(ledger_id)
+        .execute(&state.pool)
+        .await?
+        .rows_affected()
+            > 0
+    } else {
+        false
+    };
+    Ok(Json(json!({
+        "protocolVersion": state.settings.protocol_version,
+        "ok": true,
+        "removed": removed,
+    })))
+}
+
+pub async fn shared_base_backup(
+    State(state): State<AppState>,
+    device: CurrentDevice,
+    Query(query): Query<SharedBaseBackupQuery>,
+) -> Result<Response, AppError> {
+    let ledger_id = parse_uuid(&query.ledger_id)?;
+    let _ = load_space(&state, device.space_id).await?;
+
+    let dev_row = sqlx::query("SELECT revoked_at FROM devices WHERE space_id=$1 AND id=$2")
+        .bind(device.space_id)
+        .bind(ledger_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::not_found("共享账本设备不存在"))?;
+    let revoked: Option<DateTime<Utc>> = dev_row.try_get("revoked_at")?;
+    if revoked.is_some() {
+        return Err(AppError::forbidden("共享账本所属设备已撤销"));
+    }
+
+    let row = if let Some(ref bid_raw) = query.backup_id {
+        let backup_id = parse_uuid(bid_raw)?;
+        sqlx::query(
+            r#"SELECT id, storage_key, size_bytes, sha256
+               FROM ledger_backups
+               WHERE space_id=$1 AND device_id=$2 AND id=$3 AND deleted_at IS NULL"#,
+        )
+        .bind(device.space_id)
+        .bind(ledger_id)
+        .bind(backup_id)
+        .fetch_optional(&state.pool)
+        .await?
+    } else {
+        sqlx::query(
+            r#"SELECT id, storage_key, size_bytes, sha256
+               FROM ledger_backups
+               WHERE space_id=$1 AND device_id=$2 AND deleted_at IS NULL
+               ORDER BY uploaded_at DESC, id DESC LIMIT 1"#,
+        )
+        .bind(device.space_id)
+        .bind(ledger_id)
+        .fetch_optional(&state.pool)
+        .await?
+    }
+    .ok_or_else(|| AppError::not_found("该设备尚未上传全量备份"))?;
+
+    let backup_id: Uuid = row.try_get("id")?;
+    let storage_key: String = row.try_get("storage_key")?;
+    let size_bytes: i64 = row.try_get("size_bytes")?;
+    let sha256: String = row.try_get("sha256")?;
+    stream_verified_backup_file(
+        &state.settings.backup_dir,
+        backup_id,
+        &storage_key,
+        size_bytes,
+        &sha256,
+    )
+    .await
 }

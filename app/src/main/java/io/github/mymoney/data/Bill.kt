@@ -260,6 +260,9 @@ interface BillDao {
     @Query("SELECT * FROM bills WHERE syncId = :syncId LIMIT 1")
     suspend fun bySyncId(syncId: String): BillEntity?
 
+    @Query("DELETE FROM bills WHERE syncId = :syncId")
+    suspend fun deleteBySyncId(syncId: String): Int
+
     @Query("SELECT COUNT(*) FROM bills WHERE category = :category AND type IN (:types)")
     suspend fun countByCategory(category: String, types: List<String>): Int
 

@@ -29,8 +29,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.temporal.ChronoUnit
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.zIndex
@@ -76,6 +82,7 @@ import io.github.mymoney.ui.design.InsetDivider
 import io.github.mymoney.ui.design.InsetGroup
 import io.github.mymoney.ui.design.ListRow
 import io.github.mymoney.ui.design.LocalAbPalette
+import io.github.mymoney.ui.design.LocalAbWindowLayout
 import io.github.mymoney.ui.design.LocalLiquidGlassEnabled
 import io.github.mymoney.ui.design.LocalReduceMotion
 import io.github.mymoney.ui.design.LocalReduceTransparency
@@ -91,6 +98,10 @@ fun HomeScreen(
     onOpenSettings: (CaptureSettingsDestination) -> Unit,
     onEditorVisibilityChanged: (Boolean) -> Unit = {},
     onOpenPending: () -> Unit = {},
+    onOpenBills: () -> Unit = {},
+    onOpenUncategorized: () -> Unit = {},
+    onOpenDrilldown: (io.github.mymoney.data.StatisticsDrilldown) -> Unit = {},
+    onOpenDayRange: (String, String, String?) -> Unit = { _, _, _ -> },
 ) {
     val p = LocalAbPalette.current
     val context = LocalContext.current
@@ -139,15 +150,23 @@ fun HomeScreen(
             prefs.edit().putBoolean("recognized", true).apply()
         }
     }
+    val windowLayout = LocalAbWindowLayout.current
+    val rootEditor = LocalRootBillEditorHost.current
     var healthDetails by remember { mutableStateOf(false) }
     var newSource by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var newTime by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0L) }
     fun addBill() {
+        if (rootEditor != null) {
+            rootEditor.newBill()
+            return
+        }
         newTime = System.currentTimeMillis()
         newSource = "io.github.mymoney.manual.${java.util.UUID.randomUUID()}"
     }
     val currentVisibilityChanged by rememberUpdatedState(onEditorVisibilityChanged)
-    LaunchedEffect(newSource, historyOpen, selectedId) { currentVisibilityChanged(newSource != null || historyOpen || selectedId != null) }
+    LaunchedEffect(newSource, historyOpen, selectedId, windowLayout.useDualPane) {
+        currentVisibilityChanged(newSource != null || historyOpen || (!windowLayout.useDualPane && selectedId != null))
+    }
     DisposableEffect(Unit) { onDispose { currentVisibilityChanged(false) } }
     var recentRetry by remember { mutableIntStateOf(0) }
     var anchorLimit by androidx.compose.runtime.saveable.rememberSaveable(homePeriodKey) { mutableIntStateOf(HOME_DAILY_PAGE_SIZE) }
@@ -196,6 +215,10 @@ fun HomeScreen(
     var sourcePreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var openingBill by remember { mutableStateOf(false) }
     fun openBill(id: Long) {
+        if (windowLayout.useDualPane) {
+            selectedId = id
+            return
+        }
         if (openingBill || selectedId != null) return
         openingBill = true
         navigationScope.launch {
@@ -205,9 +228,60 @@ fun HomeScreen(
     val editorBackdrop = rememberGraphicsLayer()
     var editorHostOrigin by remember { mutableStateOf(Offset.Zero) }
     val sampleEditorBackdrop = android.os.Build.VERSION.SDK_INT >= 31 &&
-        LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current && newSource != null
+        LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current &&
+        (newSource != null || (windowLayout.useDualPane && selectedId != null))
+
+    val assetDisplayPrefs = remember(context) {
+        context.getSharedPreferences("asset_display", android.content.Context.MODE_PRIVATE)
+    }
+    var dashboardHidden by remember { mutableStateOf(assetDisplayPrefs.getBoolean("hide_amount", false)) }
+    DisposableEffect(assetDisplayPrefs) {
+        dashboardHidden = assetDisplayPrefs.getBoolean("hide_amount", false)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            if (key == "hide_amount") dashboardHidden = sp.getBoolean("hide_amount", false)
+        }
+        assetDisplayPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { assetDisplayPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    var deleteId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+    var returnPickerBill by remember { mutableStateOf<BillEntity?>(null) }
+    val allDashboardBills by remember(context, windowLayout.useDualPane) {
+        if (windowLayout.useDualPane) {
+            io.github.mymoney.data.AppDb.get(context.applicationContext).bills()
+                .observeRange(Long.MIN_VALUE, Long.MAX_VALUE)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dashboardAccounts by io.github.mymoney.data.AssetStore.accounts.collectAsStateWithLifecycle()
+    val dashboardEntries by io.github.mymoney.data.AssetStore.entries.collectAsStateWithLifecycle()
+    val overviewSnapshot by produceState<io.github.mymoney.data.OverviewDashboardSnapshot?>(
+        initialValue = null,
+        windowLayout.useDualPane,
+        allDashboardBills,
+        dashboardAccounts,
+        dashboardEntries,
+        homePeriod,
+        clock,
+    ) {
+        if (!windowLayout.useDualPane) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            io.github.mymoney.data.TabletDashboardAnalytics.computeOverview(
+                bills = allDashboardBills,
+                accounts = dashboardAccounts,
+                entries = dashboardEntries,
+                period = homePeriod,
+                today = clock.date,
+                zone = clock.zone,
+            )
+        }
+    }
     BackSurface(enabled = false, onBack = {}, pixels = pagePixels) {
     GlassContextMenuHost(backEnabled = LocalBackActive.current) {
+    val homeContextMenu = io.github.mymoney.ui.design.LocalGlassContextMenu.current
     Box(Modifier.fillMaxSize().onGloballyPositioned { editorHostOrigin = it.boundsInRoot().topLeft }) {
     LaunchedEffect(pending) {
         if (pending.isNotEmpty()) {
@@ -224,11 +298,21 @@ fun HomeScreen(
         ),
     ) {
     PageScaffold(
-        title = "账本",
+        title = if (windowLayout.isTabletDevice) "总览" else "账本",
         compact = true,
         floatingHeader = true,
+        maxContentWidth = if (windowLayout.useDualPane) windowLayout.wideContentMaxWidth else windowLayout.singleColumnMaxWidth,
         onTitleClick = { onOpenSettings(CaptureSettingsDestination.AUTOMATION) },
         actions = {
+            if (windowLayout.useDualPane) {
+                io.github.mymoney.ui.design.FloatingHeaderAction(
+                    if (dashboardHidden) AbIcons.EyeOff else AbIcons.Eye,
+                    if (dashboardHidden) "显示金额" else "隐藏金额",
+                ) {
+                    dashboardHidden = !dashboardHidden
+                    assetDisplayPrefs.edit().putBoolean("hide_amount", dashboardHidden).apply()
+                }
+            }
             io.github.mymoney.ui.design.FloatingHeaderAction(AbIcons.Plus, "记一笔") { addBill() }
         },
         listState = listState,
@@ -238,12 +322,104 @@ fun HomeScreen(
             if (!reduceMotion) translationX = dailySlideX.value
             alpha = dailyAlpha.value
         }
+        val showPendingCard = !historyReady || historyError != null || pending.isNotEmpty()
+        if (windowLayout.useDualPane) {
+            TabletOverviewDashboard(
+                snapshot = overviewSnapshot,
+                clock = clock,
+                homePeriod = homePeriod,
+                periodBack = periodBack,
+                maxPeriodBack = maxPeriodBack,
+                hidden = dashboardHidden,
+                health = health,
+                pendingRecognitionsCount = pending.size,
+                dailyState = dailyState,
+                dailySamePeriodMore = dailyState.period == homePeriod,
+                listState = listState,
+                topPadding = padding.calculateTopPadding(),
+                bottomPadding = padding.calculateBottomPadding(),
+                assetAccounts = dashboardAccounts,
+                onSelectPeriodBack = { nextRaw ->
+                    val limit = maxPeriodBack
+                    val next = nextRaw.coerceAtLeast(0).let { v -> if (limit != null) minOf(v, limit) else v }
+                    if (next != periodBack) {
+                        pendingDailyDir = if (next > periodBack) -1 else 1
+                        periodBack = next
+                    }
+                },
+                onSelectAnnualPeriod = { chosenPeriod ->
+                    val diff = ChronoUnit.MONTHS.between(chosenPeriod.month, currentHomePeriod.month).toInt().coerceAtLeast(0)
+                    val limit = maxPeriodBack
+                    val next = if (limit != null) minOf(diff, limit) else diff
+                    if (next != periodBack) {
+                        pendingDailyDir = if (next > periodBack) -1 else 1
+                        periodBack = next
+                    }
+                },
+                onOpenAssets = onOpenAssets,
+                onOpenBills = onOpenBills,
+                onOpenPending = onOpenPending,
+                onOpenUncategorized = onOpenUncategorized,
+                onOpenDrilldown = onOpenDrilldown,
+                onOpenDayRange = onOpenDayRange,
+                onOpenHistory = { historyFilter = "ALL"; historyOpen = true },
+                onOpenPendingRecognition = { historyFilter = RecognitionStatus.PENDING; historyOpen = true },
+                onOpenHealthDetails = { healthDetails = true },
+                onAddBill = { addBill() },
+                onOpenBill = { openBill(it) },
+                onBillLongPress = { bill, bounds -> reimburseTarget = bill to bounds },
+                onBillSecondaryClick = { bill, anchor ->
+                    val cm = homeContextMenu
+                    if (cm != null) {
+                        val options = buildList {
+                            add(io.github.mymoney.ui.design.AppDialogChoice("inspect", "查看详情"))
+                            if (bill.feeParentKey == null) {
+                                add(io.github.mymoney.ui.design.AppDialogChoice("edit", "编辑账单"))
+                            }
+                            if (io.github.mymoney.data.Reimburse.eligible(bill)) {
+                                when (bill.reimburseStatus) {
+                                    io.github.mymoney.data.Reimburse.PENDING -> {
+                                        add(io.github.mymoney.ui.design.AppDialogChoice("mark_reimbursed", "标记已报销"))
+                                        add(io.github.mymoney.ui.design.AppDialogChoice("clear_reimburse", "取消可报销"))
+                                    }
+                                    io.github.mymoney.data.Reimburse.REIMBURSED -> {
+                                        add(io.github.mymoney.ui.design.AppDialogChoice("undo_reimburse", "撤销报销"))
+                                    }
+                                    else -> {
+                                        add(io.github.mymoney.ui.design.AppDialogChoice("mark_pending", "标为可报销"))
+                                    }
+                                }
+                            }
+                            add(io.github.mymoney.ui.design.AppDialogChoice("delete", "删除账单", destructive = true))
+                        }
+                        val title = bill.category?.takeIf { it.isNotBlank() } ?: bill.merchant?.takeIf { it.isNotBlank() } ?: "账单操作"
+                        cm.show(title, options, null, anchor) { key ->
+                            when (key) {
+                                "inspect" -> openBill(bill.id)
+                                "edit" -> rootEditor?.editBill(bill) ?: openBill(bill.id)
+                                "mark_reimbursed" -> markReimbursed(context.applicationContext, bill, dashboardAccounts) { returnPickerBill = bill }
+                                "clear_reimburse" -> requestReimbursement(context.applicationContext, bill, io.github.mymoney.data.Reimburse.NONE)
+                                "undo_reimburse" -> requestReimbursement(context.applicationContext, bill, io.github.mymoney.data.Reimburse.PENDING)
+                                "mark_pending" -> requestReimbursement(context.applicationContext, bill, io.github.mymoney.data.Reimburse.PENDING)
+                                "delete" -> deleteId = bill.id
+                            }
+                        }
+                    }
+                },
+                onLoadMoreDaily = {
+                    dailySnapshot?.let { snap ->
+                        anchorLimit = nextHomeDailyAnchorLimit(anchorLimit, snap.loadedCount)
+                    }
+                },
+                onRetryDaily = { recentRetry++ },
+            )
+        } else {
         LazyColumn(
             state = listState,
             // 底部让位必须走 contentPadding —— 不能用 Modifier.padding(padding)：
             // 那会把 LazyColumn 的视口从底部削掉一截，视口之下露出整片 pageBg，
             // 悬浮胶囊正好压在这片纯色区里，看起来就是「胶囊下面一条实色横带」。
-            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().align(Alignment.TopCenter).clipToBounds(),
+            modifier = Modifier.widthIn(max = windowLayout.singleColumnMaxWidth).fillMaxWidth().align(Alignment.TopCenter).clipToBounds(),
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding(),
                 bottom = padding.calculateBottomPadding(),
@@ -314,7 +490,7 @@ fun HomeScreen(
                     }
                 }
             }
-            if (!historyReady || historyError != null || pending.isNotEmpty()) homeCardItem(key = "pending") {
+            if (showPendingCard) homeCardItem(key = "pending") {
                 Column(verticalArrangement = Arrangement.spacedBy(AbSpacing.xs)) {
                     InsetGroup {
                         ListRow(
@@ -390,6 +566,7 @@ fun HomeScreen(
 
         }
         }
+        }
     }
     }
     if (healthDetails) AppDialog(title = "识别状态", onDismiss = { healthDetails = false }) {
@@ -404,8 +581,33 @@ fun HomeScreen(
     reimburseTarget?.let { (bill, bounds) ->
         ReimburseChoiceDialog(bill, anchor = bounds) { reimburseTarget = null }
     }
-    io.github.mymoney.ui.design.SlideSubPageValue(value = selectedId, modifier = Modifier.fillMaxSize().zIndex(10f)) { id ->
-        BillActionsHost(billId = id, onClose = { selectedId = null; sourcePreview = null }, sourcePreview = sourcePreview)
+    returnPickerBill?.let { bill ->
+        ReturnAccountDialog(bill, dashboardAccounts) { returnPickerBill = null }
+    }
+    deleteId?.let { id ->
+        DeleteBillDialog(
+            billId = id,
+            origin = "home",
+            onDismiss = { deleteId = null },
+            onDeleted = {
+                if (selectedId == id) selectedId = null
+                deleteId = null
+            },
+        )
+    }
+    if (windowLayout.useDualPane) {
+        TabletBillInspectorHost(
+            billId = selectedId,
+            backdrop = if (sampleEditorBackdrop) editorBackdrop else null,
+            backdropOrigin = editorHostOrigin,
+            onDismiss = { selectedId = null; sourcePreview = null },
+            onRequestEdit = { bill -> rootEditor?.editBill(bill) },
+            modifier = Modifier.align(Alignment.CenterEnd).zIndex(10f),
+        )
+    } else {
+        io.github.mymoney.ui.design.SlideSubPageValue(value = selectedId, modifier = Modifier.fillMaxSize().zIndex(10f)) { id ->
+            BillActionsHost(billId = id, onClose = { selectedId = null; sourcePreview = null }, sourcePreview = sourcePreview)
+        }
     }
     io.github.mymoney.ui.design.SlideSubPage(visible = historyOpen, modifier = Modifier.fillMaxSize().zIndex(9f)) {
         RecognitionHistoryScreen(onBack = { historyOpen = false }, initialFilter = historyFilter, reserveDock = false)

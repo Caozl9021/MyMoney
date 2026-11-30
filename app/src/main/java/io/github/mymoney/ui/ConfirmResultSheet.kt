@@ -66,6 +66,7 @@ import io.github.mymoney.ui.design.AbSpring
 import io.github.mymoney.ui.design.AbType
 import io.github.mymoney.ui.design.GlassBottomSheetBox
 import io.github.mymoney.ui.design.LocalAbPalette
+import io.github.mymoney.ui.design.LocalAbWindowLayout
 import io.github.mymoney.ui.design.LocalReduceMotion
 import io.github.mymoney.ui.design.PrimaryButton
 import io.github.mymoney.ui.design.SecondaryButton
@@ -94,6 +95,8 @@ fun ConfirmResultSheet(
     animateEntranceFromBottom: Boolean = true,
 ) {
     val p = LocalAbPalette.current
+    val windowLayout = LocalAbWindowLayout.current
+    val isCentered = windowLayout.useDualColumnConfirmSheet
     val density = LocalDensity.current
     val reduceMotion = LocalReduceMotion.current
     val focus = LocalFocusManager.current
@@ -160,7 +163,7 @@ fun ConfirmResultSheet(
         val cents = draft.priceCents
         "%d.%02d".format(Locale.US, cents / 100, cents % 100)
     }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize(), contentAlignment = if (isCentered) Alignment.Center else Alignment.BottomCenter) {
         Box(
             Modifier.fillMaxSize()
                 .drawBehind {
@@ -173,15 +176,16 @@ fun ConfirmResultSheet(
         )
         BoxWithConstraints(
             Modifier.fillMaxSize().statusBarsPadding().padding(floatingSheetViewportPadding()),
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = if (isCentered) Alignment.Center else Alignment.BottomCenter,
         ) {
-            val amountSize = minOf(44f, (minOf(maxWidth.value, 560f) - 48f) / ((amount.length + 2) * 0.64f))
+            val cardMaxWidth = if (windowLayout.useCenteredConfirmCard) 520.dp else 560.dp
+            val amountSize = minOf(44f, (minOf(maxWidth.value, cardMaxWidth.value) - 48f) / ((amount.length + 2) * 0.64f))
                 .coerceAtLeast(20f) / density.fontScale.coerceAtLeast(1f)
             GlassBottomSheetBox(
                 backdrop = backdrop,
                 backdropOrigin = backdropOrigin,
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = cardMaxWidth)
                     .fillMaxWidth()
                     .graphicsLayer {
                         translationY = if (dragging) dragOffset else offsetY.value

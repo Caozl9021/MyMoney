@@ -18,6 +18,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,9 +43,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,6 +79,8 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
@@ -246,8 +251,15 @@ fun InsetGroup(
             .fillMaxWidth()
             .clip(shape)
             .background(bg),
-        content = content,
-    )
+    ) {
+        if (!inModal) {
+            CompositionLocalProvider(LocalSurfaceColor provides bg) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
 }
 
 /** 组内分隔线，左右留出缩进（左侧对齐文字，右侧不顶到卡片边缘）。 */
@@ -302,6 +314,7 @@ fun ListRow(
                 .then(
                     if (onClick != null) {
                         Modifier
+                            .abHoverHighlight(rowInteraction, shape = RoundedCornerShape(AbRadius.row))
                             .abPressFeedback(
                                 interactionSource = rowInteraction,
                                 pressedScale = 0.992f,
@@ -798,6 +811,7 @@ fun Segmented(
     compact: Boolean = false,
 ) {
     val p = LocalAbPalette.current
+    val surfaceColor = LocalSurfaceColor.current
     val haptic = rememberAbHaptic()
     val reduceMotion = LocalReduceMotion.current
     val effectiveGlass = LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current
@@ -960,9 +974,16 @@ fun Segmented(
                         val trackH = (size.height - bleedPx * 2f).coerceAtLeast(1f)
                         val corner = CornerRadius(trackH * 0.5f)
                         if (useApi33Lens && frame.lensMix > 0.005f) {
-                            // 仅在活跃折射帧垫一层实底让槽内采样 alpha=1：浅色用 pageBg 避免混出 #F7F7F8 与页面背景同色消失，深色用 cardBg 保持对比。
+                            // 仅在活跃折射帧垫一层实底让槽内采样 alpha=1：优先取所在卡片底色，避免浅色卡片内闪出 pageBg 深灰；无卡片上下文时浅色用 pageBg、深色用 cardBg。
+                            val lensUnderlay = if (surfaceColor != Color.Unspecified) {
+                                surfaceColor
+                            } else if (isDark) {
+                                p.cardBg
+                            } else {
+                                p.pageBg
+                            }
                             drawRoundRect(
-                                color = if (isDark) p.cardBg else p.pageBg,
+                                color = lensUnderlay,
                                 topLeft = Offset(bleedPx, bleedPx),
                                 size = Size(trackW, trackH),
                                 cornerRadius = corner,
@@ -1945,6 +1966,7 @@ fun AbTextButton(
     enabled: Boolean = true,
     color: Color? = null,
     style: TextStyle = AbType.footnote.copy(fontWeight = FontWeight.SemiBold),
+    trailingIcon: ImageVector? = null,
 ) {
     val p = LocalAbPalette.current
     val haptic = rememberAbHaptic()
@@ -1957,6 +1979,7 @@ fun AbTextButton(
         label = "text-btn-press",
     )
     val resolvedColor = (color ?: p.accent).let { if (enabled) it else p.secondaryLabel }
+    val displayColor = if (pressed && enabled) resolvedColor.copy(alpha = 0.62f) else resolvedColor
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -1974,11 +1997,167 @@ fun AbTextButton(
             .padding(horizontal = AbSpacing.m, vertical = AbSpacing.s),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            style = style,
-            color = if (pressed && enabled) resolvedColor.copy(alpha = 0.62f) else resolvedColor,
-            maxLines = 1,
+        if (trailingIcon != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = text,
+                    style = style,
+                    color = displayColor,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    tint = displayColor,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        } else {
+            Text(
+                text = text,
+                style = style,
+                color = displayColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** 共享周期翻页圆形按钮：48dp 最小触控热区 + 34dp 微凸镜面胶囊，全端共用。 */
+@Composable
+fun PeriodNavArrowButton(
+    isPrevious: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentDescription: String = if (isPrevious) "上一个周期" else "下一个周期",
+    onClick: () -> Unit,
+) {
+    val p = LocalAbPalette.current
+    val dark = p.pageBg.luminance() < 0.1f
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = rememberAbHaptic()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed && enabled && !reduceMotion) 0.90f else 1f,
+        AbSpring.bouncyFloat(reduceMotion),
+        label = "period-arrow-press",
+    )
+    Box(
+        modifier
+            .size(AbSize.minTouch)
+            .clip(CircleShape)
+            .abHoverHighlight(interaction, shape = CircleShape, enabled = enabled)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+            ) {
+                haptic.select()
+                onClick()
+            }
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .shadow(
+                    elevation = if (enabled) (if (dark) 3.dp else 1.5.dp) else 0.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.08f),
+                    spotColor = Color.Black.copy(alpha = 0.08f),
+                )
+                .background(
+                    p.cardBg.copy(alpha = if (enabled) 1f else if (dark) 0.45f else 0.55f),
+                    CircleShape,
+                )
+                .border(
+                    0.85.dp,
+                    liquidSpecularRimBrush(isDark = dark, alphaScale = if (enabled) 0.85f else 0.35f),
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (isPrevious) AbIcons.ChevronLeft else AbIcons.ChevronRight,
+                contentDescription = null,
+                tint = if (enabled) p.label else p.tertiaryLabel,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/** 双栏卡片严格等高排布（以主侧自然高度为基准驱动另一侧精确填充，避免 IntrinsicSize 与 SubcomposeLayout 冲突）。 */
+@Composable
+internal fun DrivenDualCardRow(
+    leftWeight: Float,
+    rightWeight: Float,
+    gap: Dp,
+    driveByLeft: Boolean,
+    modifier: Modifier = Modifier,
+    left: @Composable () -> Unit,
+    right: @Composable () -> Unit,
+) {
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val gapPx = gap.roundToPx()
+        val availW = (constraints.maxWidth - gapPx).coerceAtLeast(2)
+        val leftW = (availW * (leftWeight / (leftWeight + rightWeight))).roundToInt().coerceAtLeast(1)
+        val rightW = (availW - leftW).coerceAtLeast(1)
+        if (driveByLeft) {
+            val leftPlaceables = subcompose("left", left).map {
+                it.measure(Constraints(minWidth = leftW, maxWidth = leftW, minHeight = 0, maxHeight = Constraints.Infinity))
+            }
+            val targetH = (leftPlaceables.maxOfOrNull { it.height } ?: 0).coerceAtLeast(1)
+            val rightPlaceables = subcompose("right", right).map {
+                it.measure(Constraints.fixed(width = rightW, height = targetH))
+            }
+            layout(constraints.maxWidth, targetH) {
+                leftPlaceables.forEach { it.placeRelative(0, 0) }
+                rightPlaceables.forEach { it.placeRelative(leftW + gapPx, 0) }
+            }
+        } else {
+            val rightPlaceables = subcompose("right", right).map {
+                it.measure(Constraints(minWidth = rightW, maxWidth = rightW, minHeight = 0, maxHeight = Constraints.Infinity))
+            }
+            val targetH = (rightPlaceables.maxOfOrNull { it.height } ?: 0).coerceAtLeast(1)
+            val leftPlaceables = subcompose("left", left).map {
+                it.measure(Constraints.fixed(width = leftW, height = targetH))
+            }
+            layout(constraints.maxWidth, targetH) {
+                leftPlaceables.forEach { it.placeRelative(0, 0) }
+                rightPlaceables.forEach { it.placeRelative(leftW + gapPx, 0) }
+            }
+        }
+    }
+}
+
+/** iPadOS 风格列表选中态：卡内内缩圆角柔底胶囊，避免全宽直边色块或硬竖条。 */
+internal fun Modifier.insetSelectedRowBackground(
+    color: Color,
+    horizontalInset: Dp = 6.dp,
+    verticalInset: Dp = 3.dp,
+    cornerRadius: Dp = 14.dp,
+): Modifier = drawBehind {
+    if (color.alpha > 0.005f) {
+        val hPad = horizontalInset.toPx()
+        val vPad = verticalInset.toPx()
+        val r = cornerRadius.toPx()
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(hPad, vPad),
+            size = Size((size.width - hPad * 2f).coerceAtLeast(1f), (size.height - vPad * 2f).coerceAtLeast(1f)),
+            cornerRadius = CornerRadius(r, r),
         )
     }
 }
@@ -2053,6 +2232,48 @@ fun EmptyState(
             PrimaryButton(actionLabel, onAction, Modifier.width(180.dp))
         }
     }
+}
+
+@Composable
+fun Modifier.abSecondaryClick(
+    key: Any? = Unit,
+    enabled: Boolean = true,
+    onSecondaryClick: (Offset) -> Unit,
+): Modifier {
+    val currentOnSecondaryClick by rememberUpdatedState(onSecondaryClick)
+    return if (!enabled) {
+        this
+    } else {
+        this.pointerInput(key, enabled) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                        val pos = event.changes.firstOrNull()?.position ?: Offset.Zero
+                        event.changes.forEach { it.consume() }
+                        currentOnSecondaryClick(pos)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Modifier.abHoverHighlight(
+    interactionSource: MutableInteractionSource,
+    shape: Shape = RoundedCornerShape(AbRadius.row),
+    enabled: Boolean = true,
+): Modifier {
+    val p = LocalAbPalette.current
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val reduceMotion = LocalReduceMotion.current
+    val tint by animateColorAsState(
+        targetValue = if (hovered && enabled) p.fill else Color.Transparent,
+        animationSpec = tween(if (reduceMotion) 60 else 120, easing = AbEasing.EaseOut),
+        label = "ab-hover-highlight",
+    )
+    return this.clip(shape).background(tint)
 }
 
 @Composable

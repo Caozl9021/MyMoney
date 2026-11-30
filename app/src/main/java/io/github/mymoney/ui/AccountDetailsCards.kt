@@ -111,7 +111,8 @@ internal fun AccountBalanceCard(account: AssetAccount, balance: Long, hidden: Bo
 /** Header and every row are separate lazy items, painted as a single continuous period card. */
 internal fun LazyListScope.accountPeriodCards(periods: List<AccountHistoryPeriod>, expanded: List<String>,
     hidden: Boolean, zone: ZoneId, currentMonth: YearMonth, onToggle: (String) -> Unit,
-    reversedIds: Set<String>, onBill: (Long) -> Unit, onReverse: (AssetEntry) -> Unit) {
+    reversedIds: Set<String>, onBill: (Long) -> Unit, onReverse: (AssetEntry) -> Unit,
+    showAllRunningBalance: Boolean = false) {
     periods.forEach { group ->
         val period = group.period
         val key = period.month.toString()
@@ -194,7 +195,10 @@ internal fun LazyListScope.accountPeriodCards(periods: List<AccountHistoryPeriod
                     Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 150.dp)) {
                         val delta = bill?.let { AssetMath.delta(it.type, it.priceCents) } ?: entry!!.deltaCents
                         Text(if (hidden) "••••" else (if (delta > 0) "+" else "") + assetMoney(delta), style = AbType.amountRow, color = tint)
-                        row.balanceAfter?.takeIf { manual }?.let { Text("余额 ${if (hidden) "••••" else assetMoney(it)}", style = AbType.caption1.tabular(), color = p.secondaryLabel) }
+                        row.balanceAfter?.takeIf { showAllRunningBalance || manual }?.let {
+                            val prefix = if (showAllRunningBalance) "结后" else "余额"
+                            Text("$prefix ${if (hidden) "••••" else assetMoney(it)}", style = AbType.caption1.tabular(), color = p.secondaryLabel)
+                        }
                     }
                 }, onClick = when {
                     bill != null -> ({ onBill(bill.id) })

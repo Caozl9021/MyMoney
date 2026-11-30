@@ -171,7 +171,7 @@ object BackupStore {
      * are always preserved. A durable, private local recovery point is required for both modes.
      */
     suspend fun restoreLedger(context: Context, json: String, mode: Mode,
-        restoreConfiguration: Boolean = false): LedgerRestoreResult =
+        restoreConfiguration: Boolean = false, enqueueForSync: Boolean = true): LedgerRestoreResult =
         withContext(Dispatchers.IO) { restoreMutex.withLock {
             val decoded = Backup.decode(json)
             val incoming = decoded.copy(ledger = decoded.ledger.takeIf { restoreConfiguration }, settings = null)
@@ -182,13 +182,17 @@ object BackupStore {
             AssetStore.awaitReady()
             val db = AppDb.get(context)
             // Keep all concurrent accounting writers outside the recovery-point / replacement gap.
-            val (counts, preRestore) = restoreWithRecoveryPoint(db, incoming, mode, restoreConfiguration) {
+            val (counts, preRestore) = restoreWithRecoveryPoint(db, incoming, mode, restoreConfiguration, !enqueueForSync) {
                 persistPrivateSnapshot(context, exportJson(context), "pre-restore")
             }
             val (billCount, historyCount) = counts
-            if (restoreConfiguration) applyPendingConfiguration(context)
-            AssetStore.refresh()
-            runCatching { io.github.mymoney.data.ledgersync.LedgerSyncRepository.syncAllLocal(context) }
+            if (restoreConfiguration) applyPendingConfiguration(context, silentForSync = !enqueueForSync)
+            if (enqueueForSync) {
+                AssetStore.refresh()
+                runCatching { io.github.mymoney.data.ledgersync.LedgerSyncRepository.syncAllLocal(context) }
+            } else {
+                AssetStore.refreshFromSync()
+            }
             io.github.mymoney.systems.SystemIntegration.refresh(context)
             LedgerRestoreResult(
                 Backup.RestoreStats(
@@ -201,16 +205,43 @@ object BackupStore {
 
     internal suspend fun restoreWithRecoveryPoint(
         db: AppDb, snapshot: Backup.Snapshot, mode: Mode, restoreConfiguration: Boolean = false,
-        saveBefore: suspend () -> File,
+        silentForSync: Boolean = false, saveBefore: suspend () -> File,
     ): Pair<Pair<Int, Int>, File> = db.withTransaction {
         val preRestore = saveBefore() // fsync failure aborts before any accounting mutation.
-        restoreLedgerDatabase(db, snapshot, mode, restoreConfiguration) to preRestore
+        restoreLedgerDatabase(db, snapshot, mode, restoreConfiguration, silentForSync) to preRestore
     }
 
     internal suspend fun restoreLedgerDatabase(db: AppDb, snapshot: Backup.Snapshot, mode: Mode,
-        restoreConfiguration: Boolean = false): Pair<Int, Int> =
+        restoreConfiguration: Boolean = false, silentForSync: Boolean = false): Pair<Int, Int> =
         restoreDatabase(db, snapshot.copy(ledger = snapshot.ledger.takeIf { restoreConfiguration }, settings = null),
-            mode, journalConfiguration = restoreConfiguration, requireRuleRepository = restoreConfiguration)
+            mode, journalConfiguration = restoreConfiguration, requireRuleRepository = restoreConfiguration,
+            silentForSync = silentForSync)
+
+    /** 切换为共享账本（对方尚无全量备份）前：先保存本机恢复点，再事务清空本机账单与资产。 */
+    suspend fun clearForSharedJoinWithRecoveryPoint(context: Context): File? = withContext(Dispatchers.IO) {
+        restoreMutex.withLock {
+            RecognitionStore.init(context)
+            RecognitionStore.awaitReady()
+            AssetStore.init(context)
+            AssetStore.awaitReady()
+            val db = AppDb.get(context)
+            val hasData = db.withTransaction {
+                db.bills().allOnce().isNotEmpty() || db.assets().accounts().isNotEmpty()
+            }
+            val recovery = if (hasData) {
+                persistPrivateSnapshot(context, exportJson(context), "pre-shared")
+            } else null
+            db.withTransaction {
+                db.bills().deleteAll()
+                db.assets().clearEntries()
+                db.assets().clearAccounts()
+                db.recognitions().allOnce().forEach { rec ->
+                    if (rec.billId != null) db.recognitions().update(rec.copy(billId = null))
+                }
+            }
+            recovery
+        }
+    }
 
     /** fsync before atomic rename; failures leave the existing ledger and snapshots untouched. */
     internal fun persistPrivateSnapshot(context: Context, json: String, prefix: String): File {
@@ -235,7 +266,8 @@ object BackupStore {
 
     /** Production database path shared with isolated Room verification; no preference side effects. */
     internal suspend fun restoreDatabase(db: AppDb, snapshot: Backup.Snapshot, mode: Mode,
-        journalConfiguration: Boolean = true, requireRuleRepository: Boolean = false): Pair<Int, Int> {
+        journalConfiguration: Boolean = true, requireRuleRepository: Boolean = false,
+        silentForSync: Boolean = false): Pair<Int, Int> {
         Backup.validateAssetBills(snapshot.bills, snapshot.assets)
         snapshot.deletions?.let(Backup::validateDeletionLogs)
         snapshot.assets?.let(AssetBackupCodec::validate)
@@ -389,7 +421,8 @@ object BackupStore {
                 if (journalConfiguration) {
                     val configJson = Backup.encode(Backup.Snapshot(snapshot.exportedAt, emptyList(), snapshot.ledger, null))
                     assetDao.putMeta(AssetMeta(PENDING_CONFIG, MiniJson.encode(mapOf(
-                        "assetsPresent" to (snapshot.assets != null), "requireRuleRepository" to requireRuleRepository, "snapshot" to configJson))))
+                        "assetsPresent" to (snapshot.assets != null), "requireRuleRepository" to requireRuleRepository,
+                        "silentForSync" to silentForSync, "snapshot" to configJson))))
                 }
                 inserted to snapshot.history.orEmpty().size
         }
@@ -404,27 +437,42 @@ object BackupStore {
         }
     }
 
-    private suspend fun applyPendingConfiguration(context: Context) {
+    private suspend fun applyPendingConfiguration(context: Context, silentForSync: Boolean = false) {
         val dao = AppDb.get(context).assets()
         val raw = dao.meta(PENDING_CONFIG)?.takeIf { it.isNotBlank() } ?: return
         val journal = MiniJson.decode(raw) as? Map<*, *> ?: error("恢复配置日志损坏")
         val assetsPresent = journal["assetsPresent"] as? Boolean ?: error("恢复配置日志损坏")
         val config = Backup.decode(journal["snapshot"] as? String ?: error("恢复配置日志损坏"))
         val requireRepository = journal["requireRuleRepository"] == true
+        val silent = silentForSync || (journal["silentForSync"] == true)
         // An opted-in family restore must never fall back to direct preference writes on cold replay.
         if (requireRepository) RuleSyncRepository.init(context)
         config.ledger?.let {
             val periodDay = LedgerMonthPeriod.restoredDay(LedgerPeriodStore.read(context), it.monthStartDay)
-            if (it.monthStartDay != null) LedgerPeriodStore.save(context, periodDay)
-            LedgerConfig.restore(it.expense.takeIf { _ -> it.hasExpense }, it.income.takeIf { _ -> it.hasIncome },
-                it.accounts.takeIf { _ -> it.hasAccounts && !assetsPresent },
-                it.noteTemplate.takeIf { _ -> it.hasNoteTemplate && !requireRepository })
+            if (it.monthStartDay != null) {
+                if (silent) LedgerPeriodStore.saveFromSync(context, periodDay)
+                else LedgerPeriodStore.save(context, periodDay)
+            }
+            if (silent) {
+                LedgerConfig.applyFromSync(
+                    it.expense.takeIf { _ -> it.hasExpense },
+                    it.income.takeIf { _ -> it.hasIncome },
+                )
+                if (it.hasAccounts && !assetsPresent) {
+                    AssetStore.changeCandidates(it.accounts, restoreArchived = true)
+                }
+                it.noteTemplate?.takeIf { _ -> it.hasNoteTemplate && !requireRepository }?.let { tmpl -> LedgerConfig.noteTemplate = tmpl }
+            } else {
+                LedgerConfig.restore(it.expense.takeIf { _ -> it.hasExpense }, it.income.takeIf { _ -> it.hasIncome },
+                    it.accounts.takeIf { _ -> it.hasAccounts && !assetsPresent },
+                    it.noteTemplate.takeIf { _ -> it.hasNoteTemplate && !requireRepository })
+            }
             it.localRules?.let(LocalRuleStore::restore)
             it.noteTemplate?.takeIf { _ -> it.hasNoteTemplate }?.let(NoteFillStore::saveNoteTemplate)
             it.noteFillPolicy?.let(NoteFillStore::restore)
         }
         dao.putMeta(AssetMeta(PENDING_CONFIG, ""))
-        AssetStore.refresh()
+        if (silent) AssetStore.refreshFromSync() else AssetStore.refresh()
     }
 
     private fun assetBillModel(b: BillEntity) = Backup.Bill(

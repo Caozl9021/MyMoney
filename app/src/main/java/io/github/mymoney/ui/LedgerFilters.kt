@@ -47,7 +47,8 @@ internal fun ledgerFilterWindow(mode: String, start: String, end: String, today:
     "TODAY" -> ledgerDateWindow(today, today, zone)
     "MONTH" -> io.github.mymoney.data.LedgerMonthPeriod.containing(today, monthStartDay, zone).let { LedgerDateWindow(it.fromMillis, it.toMillis) }
     "LAST_MONTH" -> io.github.mymoney.data.LedgerMonthPeriod.containing(today, monthStartDay, zone).shift(-1).let { LedgerDateWindow(it.fromMillis, it.toMillis) }
-    "CUSTOM" -> ledgerDateWindow(LocalDate.parse(start), LocalDate.parse(end), zone)
+    "CUSTOM" -> runCatching { ledgerDateWindow(LocalDate.parse(start), LocalDate.parse(end), zone) }
+        .getOrElse { LedgerDateWindow(Long.MIN_VALUE, Long.MAX_VALUE) }
     else -> LedgerDateWindow(Long.MIN_VALUE, Long.MAX_VALUE)
 }
 

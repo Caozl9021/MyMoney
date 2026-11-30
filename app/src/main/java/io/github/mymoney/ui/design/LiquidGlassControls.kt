@@ -172,6 +172,98 @@ internal fun computeSegmentPillFrame(
     )
 }
 
+internal fun verticalItemIndexForY(
+    y: Float,
+    itemHeightPx: Float,
+    itemGapPx: Float,
+    count: Int,
+): Int {
+    if (count <= 1 || itemHeightPx <= 0f) return 0
+    return ((y + itemGapPx * 0.5f) / (itemHeightPx + itemGapPx)).toInt().coerceIn(0, count - 1)
+}
+
+internal fun rubberBandVerticalNavPosition(rawPos: Float, lastIndex: Int): Float {
+    val maxIdx = lastIndex.coerceAtLeast(0).toFloat()
+    return when {
+        rawPos < 0f -> -((-rawPos) * 0.18f).coerceAtMost(0.10f)
+        rawPos > maxIdx -> maxIdx + ((rawPos - maxIdx) * 0.18f).coerceAtMost(0.10f)
+        else -> rawPos
+    }
+}
+
+internal fun resolveVerticalNavTarget(
+    currentPos: Float,
+    velocityItemsPerSec: Float,
+    count: Int,
+): Int {
+    if (count <= 1) return 0
+    val projection = if (abs(velocityItemsPerSec) >= 0.6f) {
+        (velocityItemsPerSec * 0.045f).coerceIn(-0.45f, 0.45f)
+    } else 0f
+    return (currentPos + projection).roundToInt().coerceIn(0, count - 1)
+}
+
+internal fun computeVerticalNavPillFrame(
+    canvasWidth: Float,
+    canvasHeight: Float,
+    bleedPx: Float,
+    itemHeightPx: Float,
+    itemGapPx: Float,
+    count: Int,
+    position: Float,
+    velocityItemsPerSec: Float,
+    lift: Float,
+    lens: Float,
+    baseFillAlpha: Float,
+    isDark: Boolean,
+    dragSqueeze: Float = 0f,
+    liftX: Float? = null,
+): ControlPillFrame {
+    val trackLeft = bleedPx
+    val trackTop = bleedPx
+    val trackW = (canvasWidth - bleedPx * 2f).coerceAtLeast(1f)
+    val trackH = (canvasHeight - bleedPx * 2f).coerceAtLeast(1f)
+    val speed = abs(velocityItemsPerSec)
+    val flow = speed / (speed + 5f)
+    val lx = (liftX ?: lift).coerceIn(-0.14f, 1.20f)
+    val ly = lift.coerceIn(-0.18f, 1.20f)
+    val posLift = max(lift, liftX ?: lift).coerceIn(0f, 1.15f)
+    val squeeze = dragSqueeze.coerceIn(-0.30f, 1.15f)
+    val posSqueeze = dragSqueeze.coerceIn(0f, 1.15f)
+    val scaleX = (1f + 0.08f * lx + 0.04f * posSqueeze + 0.02f * flow).coerceAtLeast(0.95f)
+    val scaleY = (1f + 0.24f * ly - 0.26f * squeeze - 0.08f * flow).coerceAtLeast(0.78f)
+    val overhangX = if (bleedPx > 0f) bleedPx * 0.92f else 0f
+    val overhangY = if (bleedPx > 0f) bleedPx * 0.92f else 0f
+    val width = (trackW * scaleX).coerceIn(1f, (trackW + overhangX * 2f).coerceAtLeast(1f))
+    val height = (itemHeightPx * scaleY).coerceIn(1f, (trackH + overhangY * 2f).coerceAtLeast(1f))
+    val centerX = trackLeft + trackW * 0.5f
+    val centerY = trackTop + itemHeightPx * 0.5f + position * (itemHeightPx + itemGapPx)
+    val minX = (trackLeft - overhangX).coerceAtLeast(0f)
+    val maxX = (trackLeft + trackW + overhangX - width).coerceAtMost(canvasWidth - width).coerceAtLeast(minX)
+    val minY = (trackTop - overhangY).coerceAtLeast(0f)
+    val maxY = (trackTop + trackH + overhangY - height).coerceAtMost(canvasHeight - height).coerceAtLeast(minY)
+    val left = (centerX - width * 0.5f).coerceIn(minX, maxX)
+    val top = (centerY - height * 0.5f).coerceIn(minY, maxY)
+    val lensMix = lens.coerceIn(0f, 1f)
+    val energy = (posLift * 0.75f + flow * 0.35f + posSqueeze * 0.25f).coerceIn(0f, 1f)
+    val fillAlpha = (baseFillAlpha + (if (isDark) 0.12f else 0.07f) * energy)
+        .coerceIn(0f, if (isDark) 0.40f else 0.26f)
+    val highlightAlpha = ((if (isDark) 0.22f else 0.48f) * energy).coerceIn(0f, 1f)
+    val rimAlpha = ((if (isDark) 0.40f else 0.72f) * energy).coerceIn(0f, 1f)
+    val shadowAlpha = ((if (isDark) 0.12f else 0.05f) * posLift).coerceIn(0f, 1f)
+    return ControlPillFrame(
+        left = left,
+        top = top,
+        width = width,
+        height = height,
+        fillAlpha = fillAlpha,
+        highlightAlpha = highlightAlpha,
+        rimAlpha = rimAlpha,
+        shadowAlpha = shadowAlpha,
+        lensMix = lensMix,
+    )
+}
+
 internal fun rubberBandSliderValue(raw: Float): Float = when {
     raw < 0f -> -((-raw) * 0.18f).coerceAtMost(0.05f)
     raw > 1f -> 1f + ((raw - 1f) * 0.18f).coerceAtMost(0.05f)

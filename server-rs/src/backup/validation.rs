@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 
-const VALIDATION_ERROR: &str = "备份不是有效的 JSON8/JSON9/JSON10 快照；请检查文件或升级家庭服务";
+const VALIDATION_ERROR: &str = "备份不是有效的 JSON8–JSON13 快照；请检查文件或升级家庭服务";
 
 fn invalid() -> AppError {
     AppError::unprocessable(VALIDATION_ERROR)
@@ -226,7 +226,7 @@ pub fn validate_snapshot(path: &Path) -> Result<(i64, DateTime<Utc>, i32), AppEr
         return Err(invalid());
     }
     let format = exact_int(root.get("format"), true)?;
-    if !matches!(format, 8..=12) {
+    if !matches!(format, 8..=13) {
         return Err(invalid());
     }
     let timestamp = exact_int(root.get("exportedAt"), true)?;

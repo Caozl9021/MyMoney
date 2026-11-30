@@ -81,6 +81,10 @@ object LedgerBackupCoordinator {
 
     suspend fun backupNow(context: Context): LedgerBackupApi.Entry = withContext(Dispatchers.IO) { uploadMutex.withLock {
         val (config, token) = credentials(context)
+        // 上传全量备份前先尝试推送待同步增量，确保已共享的另一台设备能从 ledger_changes 拉取最新变更。
+        val pushSucceeded = runCatching {
+            io.github.mymoney.data.ledgersync.LedgerSyncCoordinator.pushPending(context)
+        }.isSuccess
         val dir = directory(context)
         val pending = File(dir, "pending-upload.json")
         var manifest = if (pending.exists()) MiniJson.decode(pending.readText()) as? Map<*, *> else null
@@ -105,9 +109,12 @@ object LedgerBackupCoordinator {
         val result = LedgerBackupApi.upload(config, token, id, file, version, transport(context))
         require(context.getSharedPreferences("ledger_backup", Context.MODE_PRIVATE).edit()
             .putString(successKey(config), "${result.id}|${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(java.time.OffsetDateTime.parse(result.uploadedAt).toInstant().toEpochMilli()))} · ${result.billCount} 笔").commit()) { "上传成功，本机状态未能保存" }
-        // 这份全量快照已包含导出时刻之前的状态：清掉被覆盖的待推增量，避免重复推送。
-        runCatching {
-            io.github.mymoney.data.ledgersync.LedgerSyncRepository.clearCoveredOutbox(context, snapshot.exportedAt)
+        // 这份全量快照已包含导出时刻之前的状态：在非共享模式（或增量已成功落库 ledger_changes 后）清掉待推项。
+        val isShared = io.github.mymoney.data.ledgersync.LedgerSyncSettings.isSharedMode(context)
+        if (!isShared || pushSucceeded) {
+            runCatching {
+                io.github.mymoney.data.ledgersync.LedgerSyncRepository.clearCoveredOutbox(context, snapshot.exportedAt)
+            }
         }
         // Keep the completed snapshot as a local recovery point; only its pending marker is disposable.
         pending.delete()

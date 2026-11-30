@@ -2,6 +2,7 @@ package io.github.mymoney.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -11,7 +12,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +34,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -57,6 +61,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mymoney.data.*
 import io.github.mymoney.ui.design.*
@@ -127,6 +132,14 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
     var openingBill by remember { mutableStateOf(false) }
     val prefs = remember { context.getSharedPreferences("asset_display", android.content.Context.MODE_PRIVATE) }
     var hidden by remember { mutableStateOf(prefs.getBoolean("hide_amount", false)) }
+    DisposableEffect(prefs) {
+        hidden = prefs.getBoolean("hide_amount", false)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            if (key == "hide_amount") hidden = sp.getBoolean("hide_amount", false)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var showArchived by remember { mutableStateOf(prefs.getBoolean("show_archived", false)) }
     var moreOpen by remember { mutableStateOf(false) }
     var balanceOpen by rememberSaveable { mutableStateOf(false) }
@@ -136,7 +149,16 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
     var confirmDelete by remember { mutableStateOf(false) }
     var pendingReverse by remember { mutableStateOf<AssetEntry?>(null) }
     val scope = rememberCoroutineScope()
-    val account = accounts.firstOrNull { it.id == selected }
+    val windowLayout = LocalAbWindowLayout.current
+    val isDualPane = windowLayout.useDualPane && isTab
+    val rootEditor = LocalRootBillEditorHost.current
+    val visibleAccounts = remember(accounts, showArchived) {
+        accounts.filter { (showArchived || !it.archived) && it.initialized }
+    }
+    val anyAccountValue = remember(accounts) { accounts.any { it.included && it.initialized } }
+    val archivedAccountCount = remember(accounts) { accounts.count { it.archived } }
+    val effectiveSelectedId = selected ?: if (isDualPane && form == null) visibleAccounts.firstOrNull()?.id else null
+    val account = accounts.firstOrNull { it.id == effectiveSelectedId }
     val summary = remember(accounts, entries) { AssetMath.summary(accounts, entries) }
     val clock = rememberLedgerClock()
     val startDay = rememberMonthStartDay()
@@ -149,6 +171,49 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
         periods = account?.let { selectedAccount -> withContext(Dispatchers.Default) {
             accountPeriodHistory(selectedAccount, allBills, entries, clock.date, startDay, clock.zone)
         } }
+    }
+    var comparedAccountIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var detailViewMode by rememberSaveable { mutableIntStateOf(0) }
+    val assetTimeline by produceState<List<AssetTimelinePoint>>(
+        initialValue = emptyList(),
+        isDualPane,
+        accounts,
+        entries,
+        clock.zone,
+    ) {
+        if (!isDualPane) {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            TabletDashboardAnalytics.computeAssetTimeline(
+                accounts = accounts,
+                entries = entries,
+                nowMillis = System.currentTimeMillis(),
+                zone = clock.zone,
+            )
+        }
+    }
+    val auditRows by produceState<List<AssetAuditRow>>(
+        initialValue = emptyList(),
+        isDualPane,
+        detailViewMode,
+        account?.id,
+        entries,
+        allBills,
+    ) {
+        val targetId = account?.id
+        if (!isDualPane || detailViewMode != 1 || targetId == null) {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            TabletDashboardAnalytics.computeAccountAuditRows(
+                accountId = targetId,
+                entries = entries,
+                bills = allBills,
+            )
+        }
     }
 
     var predictiveSnapEpoch by remember { mutableIntStateOf(0) }
@@ -189,7 +254,7 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
 
     fun startNewAccountWizard() {
         wizardDraft.reset()
-        navigateAsset(AssetRoute(selected = selected, form = "new", wizardStep = "kind"))
+        navigateAsset(AssetRoute(selected = effectiveSelectedId, form = "new", wizardStep = "kind"))
     }
 
     fun popAssetRoute() {
@@ -202,6 +267,10 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
     }
 
     fun openBill(id: Long) {
+        if (isDualPane) {
+            billId = id
+            return
+        }
         if (openingBill || billId != null) return
         openingBill = true
         scope.launch {
@@ -223,8 +292,8 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
         }
     }
     val currentVisibility by rememberUpdatedState(onSubpageVisibilityChanged)
-    LaunchedEffect(routePath, billId, balanceOpen) {
-        currentVisibility(routePath.size > 1 || billId != null || balanceOpen)
+    LaunchedEffect(routePath, billId, balanceOpen, isDualPane) {
+        currentVisibility(balanceOpen || (!isDualPane && (routePath.size > 1 || billId != null)))
     }
     DisposableEffect(Unit) { onDispose { currentVisibility(false) } }
     fun mutate(onSuccess: () -> Unit = {}, block: suspend () -> Unit) {
@@ -234,15 +303,106 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
         }
     }
     val reduceMotion = LocalReduceMotion.current
+    val p = LocalAbPalette.current
     val balanceBackdrop = rememberGraphicsLayer()
     var balanceHostOrigin by remember { mutableStateOf(Offset.Zero) }
     val sampleBalanceBackdrop = android.os.Build.VERSION.SDK_INT >= 31 &&
         LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current &&
-        balanceOpen && account != null
+        ((balanceOpen && account != null) || (isDualPane && billId != null))
     val contentReady = !assetTransition.isRunning && assetTransition.currentState == routePath && assetTransition.targetState == routePath
-    val innerBackEnabled = routePath.size > 1 && billId == null && !balanceOpen && !moreOpen &&
+    val innerBackEnabled = routePath.size > 1 && (!isDualPane || billId == null) && !balanceOpen && !moreOpen &&
         !confirmArchive && !confirmDelete && pendingReverse == null
 
+    fun androidx.compose.foundation.lazy.LazyListScope.assetMasterItems(highlightedId: String?) {
+        item(key = "net-worth") {
+            AssetNetWorthCard(
+                summary = summary,
+                hidden = hidden,
+                hasValue = anyAccountValue,
+                onToggleHidden = {
+                    hidden = !hidden; prefs.edit().putBoolean("hide_amount", hidden).apply()
+                },
+            )
+        }
+        val groups: List<Pair<String, List<AssetAccount>>> =
+            if (visibleAccounts.size >= ASSET_GROUP_THRESHOLD) assetGroupOrder.mapNotNull { kind ->
+                visibleAccounts.filter { it.kind == kind }.takeIf { it.isNotEmpty() }?.let { (assetKinds[kind] ?: kind) to it }
+            } + visibleAccounts.filter { it.kind !in assetGroupOrder }.takeIf { it.isNotEmpty() }?.let { listOf("其他" to it) }.orEmpty()
+            else listOf("资金账户（${visibleAccounts.size}）" to visibleAccounts)
+        val grouped = visibleAccounts.size >= ASSET_GROUP_THRESHOLD
+        groups.forEach { (title, rows) ->
+            item(key = "asset-group-$title") {
+                Column {
+                    AssetGroupTitle(
+                        title,
+                        if (!grouped || hidden) null
+                        else assetMoney(rows.fold(0L) { sum, a -> Math.addExact(sum, AssetMath.balance(a.id, entries)) }),
+                    )
+                    InsetGroup {
+                        if (rows.isEmpty()) {
+                            ListRow(
+                                title = "还没有账户",
+                                subtitle = "点这里添加，保存后即可记账",
+                                onClick = { startNewAccountWizard() },
+                            )
+                        } else {
+                            DragReorderColumn(
+                                items = rows,
+                                keyOf = { it.id },
+                                onReorder = { next ->
+                                    runCatching {
+                                        AssetStore.reorderActive(next.map { it.id })
+                                    }.onFailure { error = it.message ?: "排序失败，请重试" }
+                                },
+                            ) { row, _, _ ->
+                                AssetAccountRow(
+                                    account = row,
+                                    balance = AssetMath.balance(row.id, entries),
+                                    hidden = hidden,
+                                    dividerAbove = false,
+                                    selected = highlightedId == row.id,
+                                    onClick = {
+                                        if (isDualPane) {
+                                            billId = null
+                                            billPreview = null
+                                            previews.clear()
+                                            routePath = listOf(AssetRoute(selected = row.id))
+                                        } else {
+                                            navigateAsset(AssetRoute(selected = row.id))
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (archivedAccountCount > 0) {
+            item(key = "archived-toggle") {
+                InsetGroup {
+                    ListRow(
+                        title = "显示已归档账户（$archivedAccountCount）",
+                        dividerAbove = false,
+                        trailing = {
+                            AbSwitch(showArchived) {
+                                showArchived = it
+                                prefs.edit().putBoolean("show_archived", it).apply()
+                            }
+                        },
+                        onClick = {
+                            showArchived = !showArchived
+                            prefs.edit().putBoolean("show_archived", showArchived).apply()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    GlassContextMenuHost(backEnabled = LocalBackActive.current) {
+    val assetsContextMenu = LocalGlassContextMenu.current
+    val billsById = remember(allBills) { allBills.associateBy { it.id } }
     Box(
         Modifier
             .fillMaxSize()
@@ -260,6 +420,231 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
                 } else Modifier,
             ),
     ) {
+    if (isDualPane) {
+        val masterListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        PageScaffold(
+            title = "资产",
+            listState = masterListState,
+            compact = true,
+            floatingHeader = true,
+            maxContentWidth = windowLayout.wideContentMaxWidth,
+            actions = { FloatingHeaderAction(AbIcons.Plus, "添加账户") { startNewAccountWizard() } },
+        ) { padding ->
+            Row(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = masterListState,
+                    modifier = Modifier.width(340.dp).fillMaxHeight(),
+                    contentPadding = PaddingValues(
+                        start = AbSpacing.page,
+                        end = AbSpacing.m,
+                        top = padding.calculateTopPadding(),
+                        bottom = padding.calculateBottomPadding(),
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(AbCardDensity.gap),
+                ) {
+                    if (storeError != null || error != null) item {
+                        InlineMessage(error ?: storeError.orEmpty(), isError = true, announce = true)
+                    }
+                    assetMasterItems(highlightedId = if (form == null) account?.id else null)
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    BackSurface(
+                        enabled = innerBackEnabled,
+                        onBack = ::popAssetRoute,
+                        routeKey = routePath,
+                        contentReady = contentReady,
+                        preview = previews[routePath.dropLast(1).lastOrNull()],
+                        pixels = backPixels,
+                        onPredictiveCommit = { predictiveSnapEpoch++ },
+                    ) {
+                        val predictiveCommit = LocalPredictiveBackCommit.current
+                        key(predictiveSnapEpoch) {
+                            assetTransition.AnimatedContent(
+                                modifier = Modifier.fillMaxSize().clipToBounds(),
+                                transitionSpec = {
+                                    liquidNavigationTransition(
+                                        goingBack = targetState.size < initialState.size,
+                                        reduceMotion = reduceMotion,
+                                        predictiveCommit = predictiveCommit,
+                                    )
+                                },
+                            ) { shownPath ->
+                                val shownRoute = shownPath.last()
+                                val shownForm = shownRoute.form
+                                val shownId = shownRoute.selected ?: if (shownForm == null) visibleAccounts.firstOrNull()?.id else null
+                                val shownAccount = accounts.firstOrNull { it.id == shownId }
+                                CompositionLocalProvider(LocalBackActive provides (shownPath == routePath)) {
+                                    when (shownForm) {
+                                        "new" -> AssetAccountWizardStep(
+                                            shownStep = shownRoute.wizardStep,
+                                            draft = wizardDraft,
+                                            onStepTo = { nextStep -> navigateAsset(AssetRoute(selected = shownRoute.selected, form = "new", wizardStep = nextStep)) },
+                                            onBack = { popAssetRoute() },
+                                            onSaved = { savedId ->
+                                                previews.clear()
+                                                routePath = listOf(AssetRoute(selected = savedId))
+                                            },
+                                        )
+                                        "edit" -> shownAccount?.let {
+                                            AssetAccountForm(
+                                                original = it,
+                                                balance = AssetMath.balance(it.id, entries),
+                                                onBack = { popAssetRoute() },
+                                                onSaved = { popAssetRoute() },
+                                                onEditBalance = { balanceOpen = true },
+                                            )
+                                        }
+                                        "transfer" -> AssetTransferScreen(initialFromId = shownAccount?.id, onBack = { popAssetRoute() })
+                                        else -> {
+                                            AssetPageColumn(
+                                                detail = true,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(
+                                                    start = AbSpacing.l,
+                                                    end = AbSpacing.page,
+                                                    top = padding.calculateTopPadding(),
+                                                    bottom = padding.calculateBottomPadding(),
+                                                ),
+                                                verticalArrangement = Arrangement.spacedBy(AbCardDensity.gap),
+                                            ) {
+                                                if (accounts.any { it.initialized }) {
+                                                    item(key = "asset-timeline-card") {
+                                                        InsetGroup {
+                                                            Column(
+                                                                Modifier.fillMaxWidth().padding(AbCardDensity.content),
+                                                                verticalArrangement = Arrangement.spacedBy(AbSpacing.s),
+                                                            ) {
+                                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                    Text("净资产与多账户余额走势回放", style = AbType.headline, color = p.label)
+                                                                    Text(
+                                                                        "按本地资产流水与冲销记录逐笔推演，末点严格对齐当前净资产",
+                                                                        style = AbType.caption1,
+                                                                        color = p.secondaryLabel,
+                                                                    )
+                                                                }
+                                                                TabletAssetTimelineChart(
+                                                                    timeline = assetTimeline,
+                                                                    accounts = accounts,
+                                                                    comparedIds = comparedAccountIds.toSet(),
+                                                                    onToggleCompare = { id ->
+                                                                        comparedAccountIds = if (id in comparedAccountIds) {
+                                                                            comparedAccountIds - id
+                                                                        } else {
+                                                                            comparedAccountIds + id
+                                                                        }
+                                                                    },
+                                                                    hidden = hidden,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (shownAccount == null) {
+                                                    item(key = "asset-detail-empty") {
+                                                        InsetGroup {
+                                                            EmptyState(
+                                                                icon = AbIcons.Wallet,
+                                                                title = "选择一个账户",
+                                                                message = "从左侧选择账户查看明细与余额走势，或新建一个账户。",
+                                                                actionLabel = "添加账户",
+                                                                onAction = { startNewAccountWizard() },
+                                                            )
+                                                        }
+                                                    }
+                                                } else {
+                                                    item(key = "balance-${shownAccount.id}") {
+                                                        AccountBalanceCard(
+                                                            shownAccount,
+                                                            AssetMath.balance(shownAccount.id, entries),
+                                                            hidden,
+                                                            onMore = { moreOpen = true },
+                                                            onEditBalance = { balanceOpen = true },
+                                                        )
+                                                    }
+                                                    item(key = "asset-ledger-mode") {
+                                                        Row(
+                                                            Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = AbSpacing.xs),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                        ) {
+                                                            Text("账户流水", style = AbType.headline, color = p.label)
+                                                            Segmented(
+                                                                options = listOf("按期流水", "结后余额表"),
+                                                                selected = detailViewMode,
+                                                                onSelect = { detailViewMode = it },
+                                                                compact = true,
+                                                                modifier = Modifier.width(204.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    val reversedIds = entries.asSequence().filter { it.deletedAt == null }.mapNotNull { it.reversalOf }.toSet()
+                                                    if (detailViewMode == 0) {
+                                                        if (periods == null) item { InlineMessage("正在读取账单…") }
+                                                        else accountPeriodCards(
+                                                            periods.orEmpty(),
+                                                            expandedPeriods,
+                                                            hidden,
+                                                            clock.zone,
+                                                            currentPeriod.month,
+                                                            onToggle = { key -> expandedPeriods = if (key in expandedPeriods) expandedPeriods - key else expandedPeriods + key },
+                                                            reversedIds = reversedIds,
+                                                            onBill = ::openBill,
+                                                            onReverse = { pendingReverse = it },
+                                                            showAllRunningBalance = true,
+                                                        )
+                                                    } else {
+                                                        val entryById = entries.associateBy { it.id }
+                                                        assetAuditTableItems(
+                                                            rows = auditRows,
+                                                            hidden = hidden,
+                                                            zone = clock.zone,
+                                                            reversedIds = reversedIds,
+                                                            onOpenBill = ::openBill,
+                                                            onReverse = { rowId ->
+                                                                entryById[rowId]?.let { pendingReverse = it }
+                                                            },
+                                                            onSecondaryClickRow = { row, anchor ->
+                                                                val cm = assetsContextMenu
+                                                                val bId = row.billId
+                                                                val linkedBill = bId?.let { billsById[it] }
+                                                                val canRev = row.kind == "ADJUSTMENT" && row.id !in reversedIds
+                                                                if (cm != null && (bId != null || canRev)) {
+                                                                    val opts = buildList {
+                                                                        if (bId != null) {
+                                                                            add(AppDialogChoice("inspect", "查看关联账单"))
+                                                                            if (linkedBill != null && linkedBill.feeParentKey == null) {
+                                                                                add(AppDialogChoice("edit", "编辑账单"))
+                                                                            }
+                                                                        }
+                                                                        if (canRev) {
+                                                                            add(AppDialogChoice("reverse", "撤销调整", destructive = true))
+                                                                        }
+                                                                    }
+                                                                    cm.show(entryKindDisplayLabel(row.kind), opts, null, anchor) { key ->
+                                                                        when (key) {
+                                                                            "inspect" -> if (bId != null) openBill(bId)
+                                                                            "edit" -> if (linkedBill != null) rootEditor?.editBill(linkedBill) ?: bId?.let(::openBill)
+                                                                            "reverse" -> entryById[row.id]?.let { pendingReverse = it }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
     BackSurface(
         enabled = innerBackEnabled,
         onBack = ::popAssetRoute,
@@ -316,81 +701,7 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
                 }
                 if (shownAccount == null) {
                     // 资产总览只列已设余额的账户；未设置的不占位，走空态。
-                    val visible = accounts.filter { (showArchived || !it.archived) && it.initialized }
-                    val anyValue = accounts.any { it.included && it.initialized }
-                    val archivedCount = accounts.count { it.archived }
-                    if (isTab) item { AssetNetWorthCard(summary = summary,
-                        hidden = hidden, hasValue = anyValue,
-                        onToggleHidden = {
-                            hidden = !hidden; prefs.edit().putBoolean("hide_amount", hidden).apply()
-                        }) }
-                    // 账户少时一张卡即可；≥5 个才按类型分组，组标题右侧给小计。
-                    val groups: List<Pair<String, List<AssetAccount>>> =
-                        if (visible.size >= ASSET_GROUP_THRESHOLD) assetGroupOrder.mapNotNull { kind ->
-                            visible.filter { it.kind == kind }.takeIf { it.isNotEmpty() }?.let { (assetKinds[kind] ?: kind) to it }
-                        } + visible.filter { it.kind !in assetGroupOrder }.takeIf { it.isNotEmpty() }?.let { listOf("其他" to it) }.orEmpty()
-                        else listOf("资金账户（${visible.size}）" to visible)
-                    val grouped = visible.size >= ASSET_GROUP_THRESHOLD
-                    groups.forEach { (title, rows) ->
-                        item(key = "asset-group-$title") {
-                            Column {
-                                AssetGroupTitle(
-                                    title,
-                                    if (!grouped || hidden) null
-                                    else assetMoney(rows.fold(0L) { sum, a -> Math.addExact(sum, AssetMath.balance(a.id, entries)) }),
-                                )
-                                InsetGroup {
-                                    if (rows.isEmpty()) {
-                                        ListRow(
-                                            title = "还没有账户",
-                                            subtitle = "点这里添加，保存后即可记账",
-                                            onClick = { startNewAccountWizard() },
-                                        )
-                                    } else {
-                                        DragReorderColumn(
-                                            items = rows,
-                                            keyOf = { it.id },
-                                            onReorder = { next ->
-                                                // 只传本组 id：reorderActive 在原槽位内重排，其它账户不动。
-                                                runCatching {
-                                                    AssetStore.reorderActive(next.map { it.id })
-                                                }.onFailure { error = it.message ?: "排序失败，请重试" }
-                                            },
-                                        ) { row, _, _ ->
-                                            AssetAccountRow(
-                                                account = row,
-                                                balance = AssetMath.balance(row.id, entries),
-                                                hidden = hidden,
-                                                dividerAbove = false,
-                                                onClick = { navigateAsset(AssetRoute(selected = row.id)) },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (archivedCount > 0) {
-                        item(key = "archived-toggle") {
-                            InsetGroup {
-                                ListRow(
-                                    title = "显示已归档账户（$archivedCount）",
-                                    dividerAbove = false,
-                                    trailing = {
-                                        AbSwitch(showArchived) {
-                                            showArchived = it
-                                            prefs.edit().putBoolean("show_archived", it).apply()
-                                        }
-                                    },
-                                    onClick = {
-                                        showArchived = !showArchived
-                                        prefs.edit().putBoolean("show_archived", showArchived).apply()
-                                    },
-                                )
-                            }
-                        }
-                    }
-
+                    assetMasterItems(highlightedId = null)
                 } else {
                     item {
                         AccountBalanceCard(shownAccount, AssetMath.balance(shownAccount.id, entries), hidden,
@@ -404,6 +715,7 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
                 }
             }
         }
+    }
     }
     }
     }
@@ -457,8 +769,214 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
     }
     pendingReverse?.let { entry -> AssetConfirmation("撤销余额调整？", "将产生一条反向流水，原调整仍可追溯。",
         onDismiss = { pendingReverse = null }, onConfirm = { pendingReverse = null; mutate { AssetStore.reverseAdjustment(entry.id) } }) }
-    SlideSubPageValue(value = billId, modifier = Modifier.fillMaxSize()) { id ->
-        BillActionsHost(id, onClose = { billId = null; billPreview = null }, sourcePreview = billPreview)
+    if (isDualPane) {
+        Box(Modifier.fillMaxSize().zIndex(10f)) {
+            TabletBillInspectorHost(
+                billId = billId,
+                backdrop = if (sampleBalanceBackdrop) balanceBackdrop else null,
+                backdropOrigin = balanceHostOrigin,
+                onDismiss = { billId = null; billPreview = null },
+                onRequestEdit = { bill -> rootEditor?.editBill(bill) },
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
+        }
+    } else {
+        SlideSubPageValue(value = billId, modifier = Modifier.fillMaxSize()) { id ->
+            BillActionsHost(id, onClose = { billId = null; billPreview = null }, sourcePreview = billPreview)
+        }
+    }
+    }
+}
+
+private fun entryKindDisplayLabel(kind: String): String = when (kind) {
+    "OPENING" -> "余额起点"
+    "ADJUSTMENT" -> "余额调整"
+    "BILL" -> "消费/入账"
+    "TRANSFER" -> "账户转账"
+    "REIMBURSE" -> "报销入账"
+    "REVERSAL" -> "调整撤销"
+    else -> kind
+}
+
+private fun LazyListScope.assetAuditTableItems(
+    rows: List<AssetAuditRow>,
+    hidden: Boolean,
+    zone: ZoneId,
+    reversedIds: Set<String>,
+    onOpenBill: (Long) -> Unit,
+    onReverse: (String) -> Unit,
+    onSecondaryClickRow: ((AssetAuditRow, Rect) -> Unit)? = null,
+) {
+    if (rows.isEmpty()) {
+        item(key = "asset-audit-empty") {
+            InsetGroup {
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = AbSpacing.xxl),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("该账户暂无资产流水记录", style = AbType.footnote, color = LocalAbPalette.current.secondaryLabel)
+                }
+            }
+        }
+        return
+    }
+    item(key = "asset-audit-header") {
+        val p = LocalAbPalette.current
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = AbRadius.group, topEnd = AbRadius.group))
+                .background(p.cardBg),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.s),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
+            ) {
+                Text("时间", style = AbType.caption1, color = p.secondaryLabel, modifier = Modifier.weight(1.2f))
+                Text("分录类型", style = AbType.caption1, color = p.secondaryLabel, modifier = Modifier.weight(0.8f))
+                Text("说明", style = AbType.caption1, color = p.secondaryLabel, modifier = Modifier.weight(1.35f))
+                Text("变动金额", style = AbType.caption1, color = p.secondaryLabel, textAlign = TextAlign.End, modifier = Modifier.weight(0.95f))
+                Text("结后余额", style = AbType.caption1, color = p.secondaryLabel, textAlign = TextAlign.End, modifier = Modifier.weight(1.0f))
+            }
+            InsetDivider(inset = AbCardDensity.content)
+        }
+    }
+    itemsIndexed(rows, key = { _, row -> "audit-${row.id}" }, contentType = { _, _ -> "asset-audit-row" }) { idx, row ->
+        val p = LocalAbPalette.current
+        val isDark = p.pageBg.luminance() < 0.1f
+        val last = idx == rows.lastIndex
+        val shape = RoundedCornerShape(
+            bottomStart = if (last) AbRadius.group else 0.dp,
+            bottomEnd = if (last) AbRadius.group else 0.dp,
+        )
+        val billId = row.billId
+        val canReverse = row.kind == "ADJUSTMENT" && row.id !in reversedIds
+        val rowAction: (() -> Unit)? = when {
+            billId != null -> ({ onOpenBill(billId) })
+            canReverse -> ({ onReverse(row.id) })
+            else -> null
+        }
+        val boundsHolder = remember(row.id) { arrayOfNulls<Rect>(1) }
+        val interaction = remember(row.id) { MutableInteractionSource() }
+        val timeText = remember(row.createdAt, zone) {
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
+                .format(Instant.ofEpochMilli(row.createdAt).atZone(zone))
+        }
+        val isReversal = row.kind == "REVERSAL"
+        val deltaText = when {
+            hidden -> "••••"
+            row.deltaCents > 0L -> "+${assetMoney(row.deltaCents)}"
+            row.deltaCents < 0L -> assetMoney(row.deltaCents)
+            else -> assetMoney(0L)
+        }
+        val deltaColor = when {
+            hidden -> p.label
+            row.deltaCents > 0L -> p.income
+            row.deltaCents < 0L -> p.expense
+            else -> p.secondaryLabel
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(p.cardBg),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .onGloballyPositioned { boundsHolder[0] = it.boundsInRoot() }
+                    .then(
+                        if ((billId != null || canReverse) && onSecondaryClickRow != null) {
+                            Modifier.abSecondaryClick(key = row.id) { localOffset ->
+                                val b = boundsHolder[0]
+                                val rootPt = b?.topLeft?.plus(localOffset)
+                                val anchor = if (rootPt != null) {
+                                    Rect(rootPt.x - 2f, rootPt.y - 2f, rootPt.x + 2f, rootPt.y + 2f)
+                                } else {
+                                    b ?: Rect.Zero
+                                }
+                                onSecondaryClickRow(row, anchor)
+                            }
+                        } else Modifier,
+                    )
+                    .then(
+                        if (rowAction != null) {
+                            Modifier
+                                .abHoverHighlight(interaction, shape = RoundedCornerShape(AbRadius.chip))
+                                .abPressFeedback(interaction, pressedScale = 0.992f)
+                                .clickable(interactionSource = interaction, indication = null, onClick = rowAction)
+                        } else Modifier,
+                    )
+                    .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.s),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
+            ) {
+                Text(
+                    timeText,
+                    style = AbType.caption1.tabular(),
+                    color = p.secondaryLabel,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1.2f),
+                )
+                Box(Modifier.weight(0.8f), contentAlignment = Alignment.CenterStart) {
+                    Text(
+                        entryKindDisplayLabel(row.kind),
+                        style = AbType.caption2.copy(fontWeight = FontWeight.Medium),
+                        color = if (isReversal) p.expense else p.secondaryLabel,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(AbRadius.capsule))
+                            .background(
+                                if (isReversal) p.expense.copy(alpha = if (isDark) 0.20f else 0.10f)
+                                else p.fill,
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                Text(
+                    row.note.ifEmpty { "—" },
+                    style = AbType.footnote,
+                    color = p.label,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1.35f),
+                )
+                Row(
+                    modifier = Modifier.weight(0.95f),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!hidden && row.deltaCents != 0L) {
+                        Icon(
+                            imageVector = if (row.deltaCents > 0L) AbIcons.ArrowUp else AbIcons.ArrowDown,
+                            contentDescription = null,
+                            tint = deltaColor,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                    Text(
+                        deltaText,
+                        style = AbType.footnote.copy(fontWeight = FontWeight.Medium).tabular(),
+                        color = deltaColor,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    if (hidden) "••••" else assetMoney(row.runningBalanceCents),
+                    style = AbType.footnote.copy(fontWeight = FontWeight.SemiBold).tabular(),
+                    color = p.label,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1.0f),
+                )
+            }
+            if (!last) InsetDivider(inset = AbCardDensity.content)
+        }
     }
 }
 
@@ -553,10 +1071,18 @@ private fun AssetAccountRow(
     balance: Long,
     hidden: Boolean,
     dividerAbove: Boolean,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     val p = LocalAbPalette.current
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val isDark = p.pageBg.luminance() < 0.1f
+    val reduceMotion = LocalReduceMotion.current
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) p.accent.copy(alpha = if (isDark) 0.22f else 0.12f) else Color.Transparent,
+        animationSpec = tween(if (reduceMotion) 90 else AbMotion.selection, easing = AbEasing.EaseOut),
+        label = "asset-row-selected",
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().insetSelectedRowBackground(rowBg)) {
         // Reserve readable space for the account name; grow vertically for long balances.
         val amountMaxWidth = maxWidth * 0.45f
         val subtitleText = buildList {

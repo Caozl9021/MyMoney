@@ -41,13 +41,17 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.mymoney.data.*
 import io.github.mymoney.ui.design.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -64,20 +68,41 @@ private data class BillWindowState(
 
 /** Complete ledger, grown in windows while every bill remains an independent lazy item. */
 @Composable
-fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPendingFilterApplied: () -> Unit = {}, onEditorVisibilityChanged: (Boolean) -> Unit = {}, onBack: (() -> Unit)? = null, statisticsScope: StatisticsDrilldown? = null) {
+fun BillsScreen(
+    isTab: Boolean = false,
+    requestAdd: Int = 0,
+    applyPendingFilter: Boolean = false,
+    onPendingFilterApplied: () -> Unit = {},
+    applyUncategorizedFilter: Boolean = false,
+    onUncategorizedFilterApplied: () -> Unit = {},
+    pendingDateRangeFilter: Triple<String, String, String?>? = null,
+    onDateRangeFilterApplied: () -> Unit = {},
+    pendingRouteFilter: TabletBillRouteFilter? = null,
+    onRouteFilterApplied: () -> Unit = {},
+    onClearStatisticsScope: () -> Unit = {},
+    onEditorVisibilityChanged: (Boolean) -> Unit = {},
+    onBack: (() -> Unit)? = null,
+    statisticsScope: StatisticsDrilldown? = null,
+) {
     val app = LocalContext.current.applicationContext
     val dao = remember(app) { AppDb.get(app).bills() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val clock = rememberLedgerClock()
     val monthStartDay = rememberMonthStartDay()
     val listState = rememberLazyListState()
+    val windowLayout = LocalAbWindowLayout.current
     var keyword by rememberSaveable { mutableStateOf("") }
     var dateMode by rememberSaveable { mutableStateOf("ALL") }
     var start by rememberSaveable { mutableStateOf("") }
     var end by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf<String?>(null) }
+    var subCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var accountFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var type by rememberSaveable { mutableStateOf<String?>(null) }
     var reimburse by rememberSaveable { mutableStateOf<String?>(null) }
+    var minCents by rememberSaveable { mutableStateOf<Long?>(null) }
+    var maxCents by rememberSaveable { mutableStateOf<Long?>(null) }
+    var sortModeName by rememberSaveable { mutableStateOf(TabletBillSort.TIME_DESC.name) }
     var reimburseTarget by remember { mutableStateOf<Pair<BillEntity, Rect?>?>(null) }
     var limit by rememberSaveable { mutableStateOf(100) }
     var resetPosition by rememberSaveable { mutableStateOf(false) }
@@ -88,14 +113,72 @@ fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPend
     }
     val active = keyword.isNotBlank() || dateMode != "ALL" || category != null || type != null || reimburse != null
     fun changed() { limit = 100; resetPosition = true }
-    fun clear() { keyword = ""; dateMode = "ALL"; category = null; type = null; reimburse = null; changed() }
+    fun clear() {
+        keyword = ""
+        dateMode = "ALL"
+        start = ""
+        end = ""
+        category = null
+        subCategory = null
+        accountFilter = null
+        type = null
+        reimburse = null
+        minCents = null
+        maxCents = null
+        changed()
+    }
     LaunchedEffect(applyPendingFilter) {
         if (applyPendingFilter) {
-            keyword = ""; dateMode = "ALL"; category = null; type = null; reimburse = Reimburse.PENDING; changed()
+            keyword = ""; dateMode = "ALL"; start = ""; end = ""
+            category = null; subCategory = null; accountFilter = null
+            type = null; reimburse = Reimburse.PENDING; minCents = null; maxCents = null
+            changed()
             onPendingFilterApplied()
         }
     }
-    val rawWindow by produceState(BillWindowState(), dao, lifecycle, query, limit, retry) {
+    LaunchedEffect(applyUncategorizedFilter) {
+        if (applyUncategorizedFilter) {
+            keyword = ""; dateMode = "ALL"; start = ""; end = ""
+            category = ""; subCategory = null; accountFilter = null
+            type = null; reimburse = null; minCents = null; maxCents = null
+            changed()
+            onUncategorizedFilterApplied()
+        }
+    }
+    LaunchedEffect(pendingDateRangeFilter) {
+        pendingDateRangeFilter?.let { (rangeStart, rangeEnd, rangeType) ->
+            keyword = ""; dateMode = "CUSTOM"; start = rangeStart; end = rangeEnd
+            category = null; subCategory = null; accountFilter = null
+            type = rangeType; reimburse = null; minCents = null; maxCents = null
+            changed()
+            onDateRangeFilterApplied()
+        }
+    }
+    LaunchedEffect(pendingRouteFilter) {
+        pendingRouteFilter?.let { rf ->
+            keyword = rf.keyword.orEmpty()
+            if (!rf.startDate.isNullOrBlank() && !rf.endDate.isNullOrBlank()) {
+                dateMode = "CUSTOM"
+                start = rf.startDate
+                end = rf.endDate
+            } else {
+                dateMode = "ALL"
+                start = ""
+                end = ""
+            }
+            category = rf.category
+            subCategory = rf.subCategory
+            accountFilter = rf.accountName
+            type = rf.type
+            reimburse = rf.reimburseStatus
+            minCents = rf.minCents
+            maxCents = rf.maxCents
+            changed()
+            onRouteFilterApplied()
+        }
+    }
+    val rawWindow by produceState(BillWindowState(), dao, lifecycle, query, limit, retry, windowLayout.useDualPane) {
+        if (windowLayout.useDualPane) return@produceState
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             value = if (value.query == query) value.copy(loading = true, error = null) else BillWindowState(query = query)
             combine(
@@ -135,14 +218,76 @@ fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPend
     var newSource by rememberSaveable { mutableStateOf<String?>(null) }
     var newTime by rememberSaveable { mutableStateOf(0L) }
     val reduceMotion = LocalReduceMotion.current
+    val rootEditor = LocalRootBillEditorHost.current
+    val tabletAccounts by AssetStore.accounts.collectAsStateWithLifecycle()
+    var tabletLoadError by remember { mutableStateOf<String?>(null) }
+    val tabletAllBills by remember(dao, windowLayout.useDualPane, retry) {
+        if (windowLayout.useDualPane) {
+            dao.observeRange(Long.MIN_VALUE, Long.MAX_VALUE)
+                .catch { e -> tabletLoadError = e.message ?: "读取账单失败" }
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val tabletSortMode = remember(sortModeName) {
+        runCatching { TabletBillSort.valueOf(sortModeName) }.getOrDefault(TabletBillSort.TIME_DESC)
+    }
+    val tabletFilter = remember(keyword, dateWindow, type, category, subCategory, accountFilter, reimburse, minCents, maxCents, statisticsScope, tabletSortMode) {
+        TabletBillFilter(
+            keyword = keyword,
+            fromMillis = dateWindow.fromMillis,
+            toMillis = dateWindow.toMillis,
+            type = type,
+            category = category,
+            subCategory = subCategory,
+            accountName = accountFilter,
+            reimburseStatus = reimburse,
+            minCents = minCents,
+            maxCents = maxCents,
+            statisticsScope = statisticsScope,
+            sort = tabletSortMode,
+        )
+    }
+    val tabletResult by produceState<TabletFilteredBillsResult?>(
+        initialValue = null,
+        windowLayout.useDualPane,
+        tabletAllBills,
+        tabletAccounts,
+        tabletFilter,
+        categoryOptions,
+    ) {
+        if (!windowLayout.useDualPane) {
+            value = null
+            return@produceState
+        }
+        tabletLoadError = null
+        value = withContext(Dispatchers.Default) {
+            TabletDashboardAnalytics.filterAndSortBills(
+                bills = tabletAllBills,
+                accounts = tabletAccounts,
+                filter = tabletFilter,
+                configuredCategories = categoryOptions,
+            )
+        }
+    }
+    LaunchedEffect(tabletResult, resetPosition, windowLayout.useDualPane) {
+        if (windowLayout.useDualPane && resetPosition && tabletResult != null) {
+            listState.scrollToItem(0)
+            resetPosition = false
+        }
+    }
     fun addBill() {
         selectedId = null
+        if (rootEditor != null) {
+            rootEditor.newBill()
+            return
+        }
         newTime = System.currentTimeMillis()
         newSource = "io.github.mymoney.manual.${java.util.UUID.randomUUID()}"
     }
     val currentVisibilityChanged by rememberUpdatedState(onEditorVisibilityChanged)
-    LaunchedEffect(newSource, selectedId, historyOpen) {
-        currentVisibilityChanged(newSource != null || selectedId != null || historyOpen)
+    LaunchedEffect(newSource, selectedId, historyOpen, windowLayout.useDualPane) {
+        currentVisibilityChanged(newSource != null || historyOpen || (!windowLayout.useDualPane && selectedId != null))
     }
     DisposableEffect(Unit) { onDispose { currentVisibilityChanged(false) } }
     var consumedRequest by rememberSaveable { mutableStateOf(0) }
@@ -160,6 +305,10 @@ fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPend
     var sourcePreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var openingBill by remember { mutableStateOf(false) }
     fun openBill(id: Long) {
+        if (windowLayout.useDualPane) {
+            selectedId = id
+            return
+        }
         if (openingBill || selectedId != null) return
         if (!predictiveBack) {
             selectedId = id
@@ -174,7 +323,8 @@ fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPend
     val editorBackdrop = rememberGraphicsLayer()
     var editorHostOrigin by remember { mutableStateOf(Offset.Zero) }
     val sampleEditorBackdrop = android.os.Build.VERSION.SDK_INT >= 31 &&
-        LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current && newSource != null
+        LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current &&
+        (newSource != null || (windowLayout.useDualPane && selectedId != null))
     BackSurface(enabled = false, onBack = {}, pixels = pagePixels) {
     GlassContextMenuHost(backEnabled = LocalBackActive.current) {
     Box(Modifier.fillMaxSize().background(p.pageBg).onGloballyPositioned { editorHostOrigin = it.boundsInRoot().topLeft }) {
@@ -186,17 +336,70 @@ fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPend
                 } else Modifier,
             ),
         ) {
+        val tabChrome = isTab && statisticsScope == null
         PageScaffold(
             title = statisticsScope?.groupName ?: "明细",
             listState = listState,
-            onBack = onBack,
+            compact = tabChrome,
+            floatingHeader = tabChrome,
+            onBack = if (tabChrome) null else onBack,
+            maxContentWidth = if (windowLayout.useDualPane) windowLayout.wideContentMaxWidth else windowLayout.singleColumnMaxWidth,
             actions = {
                 if (statisticsScope == null) {
-                    GlassCircleIconButton(AbIcons.Clock, "记录历史", { historyOpen = true }, tint = p.label)
-                    GlassCircleIconButton(AbIcons.Plus, "记一笔", { addBill() }, tint = p.label)
+                    if (tabChrome) {
+                        FloatingHeaderAction(AbIcons.Clock, "记录历史") { historyOpen = true }
+                        FloatingHeaderAction(AbIcons.Plus, "记一笔") { addBill() }
+                    } else {
+                        GlassCircleIconButton(AbIcons.Clock, "记录历史", { historyOpen = true }, tint = p.label)
+                        GlassCircleIconButton(AbIcons.Plus, "记一笔", { addBill() }, tint = p.label)
+                    }
                 }
             },
         ) { padding ->
+            if (windowLayout.useDualPane) {
+                TabletBillsWorkbench(
+                    result = tabletResult,
+                    loading = tabletResult == null && tabletLoadError == null,
+                    error = tabletLoadError,
+                    filter = tabletFilter,
+                    dateMode = dateMode,
+                    startDateStr = start,
+                    endDateStr = end,
+                    today = clock.date,
+                    monthStartDay = monthStartDay,
+                    zone = clock.zone,
+                    accounts = tabletAccounts,
+                    selectedId = selectedId,
+                    listState = listState,
+                    topPadding = padding.calculateTopPadding(),
+                    bottomPadding = padding.calculateBottomPadding(),
+                    statisticsScope = statisticsScope,
+                    onKeywordChange = { keyword = it; changed() },
+                    onDateChange = { mode, from, to -> dateMode = mode; start = from; end = to; changed() },
+                    onTypeChange = { type = it; changed() },
+                    onCategoryChange = { nextCat ->
+                        if (category != nextCat) subCategory = null
+                        category = nextCat
+                        changed()
+                    },
+                    onSubCategoryChange = { subCategory = it; changed() },
+                    onAccountChange = { accountFilter = it; changed() },
+                    onReimburseChange = { reimburse = it; changed() },
+                    onAmountRangeChange = { lo, hi -> minCents = lo; maxCents = hi; changed() },
+                    onSortChange = { sortModeName = it.name; changed() },
+                    onClearAll = {
+                        onClearStatisticsScope()
+                        clear()
+                    },
+                    onClearScope = onClearStatisticsScope,
+                    onSelectBill = { id -> if (id == null) selectedId = null else openBill(id) },
+                    onEditBill = { bill ->
+                        if (rootEditor != null) rootEditor.editBill(bill) else openBill(bill.id)
+                    },
+                    onDeleteBill = { id -> deleteId = id },
+                    onRetry = { retry++ },
+                )
+            } else {
             Column(
                 Modifier
                     .fillMaxSize()
@@ -270,7 +473,7 @@ fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPend
                     } else {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().align(Alignment.TopCenter),
+                            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
                             contentPadding = PaddingValues(
                                 start = AbSpacing.page,
                                 end = AbSpacing.page,
@@ -355,15 +558,27 @@ fun BillsScreen(requestAdd: Int = 0, applyPendingFilter: Boolean = false, onPend
                     }
                 }
             }
+            }
         }
         }
-        deleteId?.let { id -> DeleteBillDialog(id, origin = "ledger", onDismiss = { deleteId = null }, onDeleted = { deleteId = null }) }
+        deleteId?.let { id -> DeleteBillDialog(id, origin = "ledger", onDismiss = { deleteId = null }, onDeleted = { if (selectedId == id) selectedId = null; deleteId = null }) }
         reimburseTarget?.let { (bill, bounds) -> ReimburseChoiceDialog(bill, anchor = bounds) { reimburseTarget = null } }
         SlideSubPage(visible = historyOpen, modifier = Modifier.fillMaxSize().zIndex(9f)) {
             RecognitionHistoryScreen(onBack = { historyOpen = false }, reserveDock = false)
         }
-        SlideSubPageValue(value = selectedId, modifier = Modifier.fillMaxSize().zIndex(10f)) { id ->
-            BillActionsHost(billId = id, onClose = { selectedId = null; sourcePreview = null }, sourcePreview = sourcePreview)
+        if (windowLayout.useDualPane) {
+            TabletBillInspectorHost(
+                billId = selectedId,
+                backdrop = if (sampleEditorBackdrop) editorBackdrop else null,
+                backdropOrigin = editorHostOrigin,
+                onDismiss = { selectedId = null; sourcePreview = null },
+                onRequestEdit = { bill -> rootEditor?.editBill(bill) },
+                modifier = Modifier.align(Alignment.CenterEnd).zIndex(10f),
+            )
+        } else {
+            SlideSubPageValue(value = selectedId, modifier = Modifier.fillMaxSize().zIndex(10f)) { id ->
+                BillActionsHost(billId = id, onClose = { selectedId = null; sourcePreview = null }, sourcePreview = sourcePreview)
+            }
         }
         if (newSource != null) key(newSource) {
             Box(Modifier.fillMaxSize().zIndex(10f)) {

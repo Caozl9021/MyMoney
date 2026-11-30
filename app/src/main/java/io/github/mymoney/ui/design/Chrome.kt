@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -1178,7 +1179,7 @@ private fun TabCell(
     val targetScale = if (active) 1f else 0.92f
     val iconScale = animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = if (reduceMotion) tween(100, easing = AbEasing.EaseOut) else spring(dampingRatio = 0.72f, stiffness = 480f),
+        animationSpec = if (reduceMotion) tween(100, easing = AbEasing.EaseOut) else spring(dampingRatio = 0.78f, stiffness = 240f),
         label = "tabIconSize",
     )
     Column(
@@ -1250,6 +1251,7 @@ fun PageScaffold(
     subtitle: String? = null,
     compact: Boolean = false,
     floatingHeader: Boolean = false,
+    maxContentWidth: Dp = LocalAbWindowLayout.current.singleColumnMaxWidth,
     onTitleClick: (() -> Unit)? = null,
     /**
      * 传非 null 时改用固定子页导航栏（居中标题、右动作；系统返回），
@@ -1265,32 +1267,35 @@ fun PageScaffold(
     // Tab 栏离屏幕底边的距离：导航条 inset + 视觉留白（别贴着右下角）。
     // 内容底部再额外留一档，滚到最后一行不会被胶囊压住。
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val hasBottomDock = LocalHasBottomDock.current
 
     if (onBack != null) {
         SubPageScaffold(
             title = title,
             onBack = onBack,
             modifier = modifier,
-            reserveDock = true,
+            maxContentWidth = maxContentWidth,
+            reserveDock = hasBottomDock,
             actions = actions,
             content = content,
         )
         return
     }
 
+    val bottomPadding = if (hasBottomDock) dockHeight() + navBottom + AbLayout.pageBottom + dockClearance else navBottom + AbLayout.pageBottom
+
     if (floatingHeader) {
-        FloatingPageScaffold(title = title, bottomPadding = dockHeight() + navBottom + AbLayout.pageBottom + dockClearance,
-            modifier = modifier,
+        FloatingPageScaffold(title = title, bottomPadding = bottomPadding,
+            modifier = modifier, maxContentWidth = maxContentWidth,
             onTitleClick = onTitleClick, actions = actions, content = content)
         return
     }
 
-    val bottomPadding = dockHeight() + navBottom + AbLayout.pageBottom + dockClearance
     val sample = android.os.Build.VERSION.SDK_INT >= 31 && LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current
     val p = LocalAbPalette.current
     if (!sample) {
         Box(modifier.fillMaxSize()) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxSize().align(Alignment.TopCenter)) {
+            Column(Modifier.widthIn(max = maxContentWidth).fillMaxSize().align(Alignment.TopCenter)) {
                 ScrollingTitleBar(
                     title = title,
                     listState = listState,
@@ -1314,7 +1319,7 @@ fun PageScaffold(
         androidx.compose.runtime.CompositionLocalProvider(LocalHeaderBackdrop provides backdropHolder) {
             SubcomposeLayout(
                 Modifier
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = maxContentWidth)
                     .fillMaxSize()
                     .onGloballyPositioned { backdropHolder.coordinates = it },
             ) { constraints ->
@@ -1369,6 +1374,9 @@ private fun ScrollingTitleBar(
     }
     LargeTitleBar(title = title, scrollOffset = offset, subtitle = subtitle, compact = compact, actions = actions)
 }
+
+/** 平板顶部居中悬浮导航胶囊激活时，为居中子页标题栏下移留出的安全避让高度。 */
+internal val LocalTopNavCapsuleClearance = compositionLocalOf { 0.dp }
 
 /**
  * 子页导航栏：独立居中标题与右侧动作，系统负责返回。
@@ -1433,7 +1441,8 @@ private fun SubPageBarInternal(
                         Modifier.padding(bottom = 8.dp)
                     },
                 )
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .padding(top = LocalTopNavCapsuleClearance.current),
         ) { constraints ->
             val inset = AbSpacing.page.roundToPx()
             val available = (constraints.maxWidth - inset * 2).coerceAtLeast(0)
@@ -1490,6 +1499,7 @@ fun SubPageScaffold(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    maxContentWidth: Dp = LocalAbWindowLayout.current.singleColumnMaxWidth,
     /**
      * 底部是否给悬浮胶囊 Tab 栏留白。
      *
@@ -1502,12 +1512,13 @@ fun SubPageScaffold(
     content: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit,
 ) {
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomPadding = if (reserveDock) dockHeight() + navBottom + AbLayout.pageBottom + dockClearance else navBottom + AbLayout.pageBottom
+    val hasBottomDock = LocalHasBottomDock.current
+    val bottomPadding = if (reserveDock && hasBottomDock) dockHeight() + navBottom + AbLayout.pageBottom + dockClearance else navBottom + AbLayout.pageBottom
     val sample = android.os.Build.VERSION.SDK_INT >= 31 && LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current
     val p = LocalAbPalette.current
     if (!sample) {
         Box(modifier.fillMaxSize().background(p.pageBg), contentAlignment = Alignment.TopCenter) {
-            Box(Modifier.widthIn(max = 560.dp).fillMaxSize()) {
+            Box(Modifier.widthIn(max = maxContentWidth).fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
                     SubPageBar(title = title, onBack = onBack, actions = actions)
                     content(PaddingValues(top = AbLayout.pageTop, bottom = bottomPadding))
@@ -1523,7 +1534,7 @@ fun SubPageScaffold(
         androidx.compose.runtime.CompositionLocalProvider(LocalHeaderBackdrop provides backdropHolder) {
             SubcomposeLayout(
                 Modifier
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = maxContentWidth)
                     .fillMaxSize()
                     .onGloballyPositioned { backdropHolder.coordinates = it },
             ) { constraints ->

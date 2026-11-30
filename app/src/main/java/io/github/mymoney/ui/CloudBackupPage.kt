@@ -30,8 +30,13 @@ import io.github.mymoney.data.rulesync.LedgerBackupCoordinator
 import io.github.mymoney.data.rulesync.RuleSyncApiException
 import io.github.mymoney.data.rulesync.RuleSyncSettings
 import io.github.mymoney.data.rulesync.TsnetSession
+import io.github.mymoney.data.ledgersync.LedgerConflictEntity
 import io.github.mymoney.data.ledgersync.LedgerSyncCoordinator
+import io.github.mymoney.data.ledgersync.LedgerSyncRepository
+import io.github.mymoney.data.ledgersync.LedgerSyncSettings
 import io.github.mymoney.data.ledgersync.RealtimeSyncTrigger
+import io.github.mymoney.data.ledgersync.SharedLedgerPeer
+import io.github.mymoney.data.ledgersync.SharedLedgerSource
 import io.github.mymoney.ui.design.*
 import io.github.mymoney.ui.scan.CameraPermissionDialog
 import io.github.mymoney.ui.scan.QrScannerScreen
@@ -110,6 +115,11 @@ internal fun CloudBackupPage(
     var progressReceived by remember { mutableStateOf(0L) }
     var progressTotal by remember { mutableStateOf(0L) }
     var activeOperation by remember { mutableStateOf<DownloadOperation?>(null) }
+    var showSharedPicker by remember { mutableStateOf(false) }
+    var sharedSources by remember { mutableStateOf<List<SharedLedgerSource>>(emptyList()) }
+    var sharedPeers by remember { mutableStateOf<List<SharedLedgerPeer>>(emptyList()) }
+    var showConflictDialog by remember { mutableStateOf(false) }
+    var activeConflicts by remember { mutableStateOf<List<LedgerConflictEntity>>(emptyList()) }
 
     fun handleFailure(error: Throwable) {
         if (error is CancellationException) throw error
@@ -173,6 +183,11 @@ internal fun CloudBackupPage(
         config = RuleSyncSettings.load(context)
         verified = true; needsAuthorization = false
         newName = config.deviceName
+        runCatching {
+            val overview = LedgerSyncCoordinator.refreshSharedOverview(context)
+            sharedSources = overview.sources
+            sharedPeers = overview.sharedPeers
+        }
         if (!withLatest) return
         val latest = state.latestBackup
         // 以服务器为准：删掉的备份不该继续留在「最近成功备份」里。
@@ -266,7 +281,31 @@ internal fun CloudBackupPage(
                 )
                 if (!needsAuthorization) ListRow(title = "最近备份", subtitle = lastBackup)
                 if (!needsAuthorization) {
+                    val sharedSubtitle = when {
+                        syncState.sharedLedgerName != null -> "与「${syncState.sharedLedgerName}」共用同一本账"
+                        syncState.sharedPeerNames.isNotEmpty() ->
+                            "正与「${syncState.sharedPeerNames.joinToString("、")}」共用（本机为主账本）"
+                        else -> "本机独立账本"
+                    }
+                    ListRow(
+                        title = "共享账本",
+                        subtitle = sharedSubtitle,
+                        chevron = true,
+                        onClick = {
+                            if (!busy && verified) {
+                                operate(CloudBackupBusy.CONNECTION) {
+                                    val overview = LedgerSyncCoordinator.refreshSharedOverview(context)
+                                    sharedSources = overview.sources
+                                    sharedPeers = overview.sharedPeers
+                                    showSharedPicker = true
+                                }
+                            }
+                        },
+                    )
+                }
+                if (!needsAuthorization) {
                     val realtimeStatus = when {
+                        syncState.conflicts > 0 -> "有 ${syncState.conflicts} 条冲突待处理"
                         !realtimeEnabled -> "已关闭"
                         syncState.pending > 0 -> "待同步 ${syncState.pending} 项"
                         syncState.lastSyncAt != null -> "最近 " +
@@ -288,6 +327,25 @@ internal fun CloudBackupPage(
                     )
                 }
             }
+            if (!needsAuthorization && syncState.conflicts > 0) {
+                InsetGroup {
+                    ListRow(
+                        title = "同步冲突（${syncState.conflicts}）",
+                        subtitle = "双端同时修改了同一笔账单，点击核对处理",
+                        chevron = true,
+                        destructive = true,
+                        onClick = {
+                            if (!busy) {
+                                scope.launch {
+                                    activeConflicts = LedgerSyncRepository.conflicts(context)
+                                    if (activeConflicts.isEmpty()) LedgerSyncCoordinator.refreshStatus(context)
+                                    else showConflictDialog = true
+                                }
+                            }
+                        },
+                    )
+                }
+            }
             if (!needsAuthorization && enrollment == null) {
                 PrimaryButton(text = "立即备份", busy = busy, enabled = !busy && verified,
                     onClick = { operate(CloudBackupBusy.BACKUP) {
@@ -295,6 +353,18 @@ internal fun CloudBackupPage(
                         lastBackup = "${cloudBackupDate(entry.uploadedAt)} · ${entry.billCount}笔账单"
                         message = "备份成功"
                     } }, modifier = Modifier.fillMaxWidth())
+                SecondaryButton(
+                    text = "立即同步",
+                    busy = busy || syncState.busy,
+                    enabled = !busy && !syncState.busy && verified,
+                    onClick = {
+                        operate(CloudBackupBusy.BACKUP) {
+                            LedgerSyncCoordinator.syncNow(context)
+                            message = LedgerSyncCoordinator.state.value.message
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 InsetGroup { ListRow(title = "历史备份", chevron = true,
                     onClick = { if (!busy && verified) { onOpenHistory() } }) }
                 if (!verified && !busy) SecondaryButton(text = "重试连接", onClick = { operate { refreshConnected() } }, modifier = Modifier.fillMaxWidth())
@@ -429,6 +499,7 @@ internal fun CloudBackupPage(
         onConfirm = {
             operate {
                 CloudBackupCoordinator.disconnect(context); showSignOut = false; verified = false; needsAuthorization = true
+                LedgerSyncCoordinator.refreshStatus(context)
                 lastBackup = "尚未备份"; entries = emptyList(); message = "已退出"
             }
         },
@@ -535,6 +606,48 @@ internal fun CloudBackupPage(
             busyLabel = "正在恢复…",
         )
     } }
+    if (showSharedPicker) {
+        SharedLedgerPickerDialog(
+            sources = sharedSources,
+            sharedPeers = sharedPeers,
+            currentBinding = remember(syncState.sharedLedgerId, syncState.sharedLedgerName) {
+                LedgerSyncSettings.sharedBinding(context)
+            },
+            busy = busy,
+            onSelectSource = { src ->
+                operate(CloudBackupBusy.BACKUP) {
+                    LedgerSyncCoordinator.joinSharedLedger(context, src)
+                    showSharedPicker = false
+                    message = "已切换到「${src.deviceName}」的共享账本"
+                }
+            },
+            onLeaveShared = {
+                operate(CloudBackupBusy.BACKUP) {
+                    LedgerSyncCoordinator.leaveSharedLedger(context)
+                    showSharedPicker = false
+                    message = "已切回本机独立账本"
+                }
+            },
+            onDismiss = { if (!busy) showSharedPicker = false },
+        )
+    }
+    if (showConflictDialog && activeConflicts.isNotEmpty()) {
+        LedgerConflictDialog(
+            conflicts = activeConflicts,
+            busy = busy,
+            onResolve = { itemId, choice ->
+                operate(CloudBackupBusy.BACKUP) {
+                    LedgerSyncCoordinator.resolveConflict(context, itemId, choice)
+                    activeConflicts = LedgerSyncRepository.conflicts(context)
+                    if (activeConflicts.isEmpty()) {
+                        showConflictDialog = false
+                        message = "同步冲突已全部处理"
+                    }
+                }
+            },
+            onDismiss = { if (!busy) showConflictDialog = false },
+        )
+    }
 }
 
 /** 小备份也用 KiB 说人话，别把 3 KiB 说成「1 MiB」。 */

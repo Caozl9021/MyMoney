@@ -356,6 +356,24 @@ object LedgerConfig {
 
     // ---------- 备份恢复 ----------
 
+    /** 远端同步写入分类树：静默写盘并刷新图标颜色缓存，不反触发 notifyMetaChanged 避免回环。 */
+    fun applyFromSync(expense: List<CategoryGroup>?, income: List<CategoryGroup>?) {
+        val editor = p().edit()
+        var changed = false
+        expense?.let {
+            editor.putString(KEY_EXPENSE, LedgerListCodec.encodeGroups(it))
+            changed = true
+        }
+        income?.let {
+            editor.putString(KEY_INCOME, LedgerListCodec.encodeGroups(it))
+            changed = true
+        }
+        if (changed) {
+            editor.commit()
+            refreshStyleCache()
+        }
+    }
+
     /** null 表示备份缺失该项；显式空列表表示用户保存的空清单。 */
     fun restore(
         expense: List<CategoryGroup>?,

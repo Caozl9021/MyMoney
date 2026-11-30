@@ -320,4 +320,91 @@ class LiquidGlassControlsTest {
         assertTrue(xOnly.width > yOnly.width)
         assertTrue(yOnly.height > xOnly.height)
     }
+
+    @Test fun verticalNavHelpersResolveIndexRubberBandAndTargetCorrectly() {
+        assertEquals(0, verticalItemIndexForY(10f, itemHeightPx = 138f, itemGapPx = 18f, count = 5))
+        assertEquals(1, verticalItemIndexForY(160f, itemHeightPx = 138f, itemGapPx = 18f, count = 5))
+        assertEquals(4, verticalItemIndexForY(800f, itemHeightPx = 138f, itemGapPx = 18f, count = 5))
+        assertEquals(0, verticalItemIndexForY(-50f, itemHeightPx = 138f, itemGapPx = 18f, count = 5))
+
+        assertEquals(0f, rubberBandVerticalNavPosition(0f, 4), 0.0001f)
+        assertEquals(2.5f, rubberBandVerticalNavPosition(2.5f, 4), 0.0001f)
+        assertEquals(-0.10f, rubberBandVerticalNavPosition(-3f, 4), 0.0001f)
+        assertEquals(4.10f, rubberBandVerticalNavPosition(7f, 4), 0.0001f)
+
+        assertEquals(1, resolveVerticalNavTarget(0.8f, 0f, 5))
+        assertEquals(2, resolveVerticalNavTarget(1.2f, 8f, 5))
+        assertEquals(0, resolveVerticalNavTarget(0.8f, -8f, 5))
+        assertEquals(4, resolveVerticalNavTarget(4.2f, 10f, 5))
+    }
+
+    @Test fun computeVerticalNavPillFrameMatchesDockNeutralRestAndLiquidSqueezePhysics() {
+        val rest = computeVerticalNavPillFrame(
+            canvasWidth = 612f,
+            canvasHeight = 816f,
+            bleedPx = 24f,
+            itemHeightPx = 138f,
+            itemGapPx = 18f,
+            count = 5,
+            position = 2f,
+            velocityItemsPerSec = 0f,
+            lift = 0f,
+            lens = 0f,
+            baseFillAlpha = 0.11f,
+            isDark = false,
+        )
+        assertEquals(0.11f, rest.fillAlpha, 0.0001f)
+        assertEquals(0f, rest.highlightAlpha, 0.0001f)
+        assertEquals(0f, rest.rimAlpha, 0.0001f)
+        assertEquals(0f, rest.shadowAlpha, 0.0001f)
+        assertEquals(0f, rest.lensMix, 0.0001f)
+        assertEquals(564f, rest.width, 0.01f)
+        assertEquals(138f, rest.height, 0.01f)
+        assertEquals(24f + 138f * 2f + 18f * 2f, rest.top, 0.01f)
+
+        val held = computeVerticalNavPillFrame(
+            canvasWidth = 612f,
+            canvasHeight = 816f,
+            bleedPx = 24f,
+            itemHeightPx = 138f,
+            itemGapPx = 18f,
+            count = 5,
+            position = 2f,
+            velocityItemsPerSec = 0f,
+            lift = 1f,
+            lens = 1f,
+            baseFillAlpha = 0.11f,
+            isDark = true,
+            dragSqueeze = 0f,
+            liftX = 1f,
+        )
+        assertTrue(held.width > rest.width)
+        assertTrue(held.height > rest.height)
+        assertTrue(held.highlightAlpha > 0f)
+        assertTrue(held.rimAlpha > 0f)
+        assertTrue(held.shadowAlpha > 0f)
+        assertEquals(1f, held.lensMix, 0.0001f)
+        assertTrue(held.left >= 0f && held.left + held.width <= 612f)
+        assertTrue(held.top >= 0f && held.top + held.height <= 816f)
+
+        val draggedFast = computeVerticalNavPillFrame(
+            canvasWidth = 612f,
+            canvasHeight = 816f,
+            bleedPx = 24f,
+            itemHeightPx = 138f,
+            itemGapPx = 18f,
+            count = 5,
+            position = 2f,
+            velocityItemsPerSec = 5f,
+            lift = 1f,
+            lens = 1f,
+            baseFillAlpha = 0.11f,
+            isDark = false,
+            dragSqueeze = 1f,
+            liftX = 1f,
+        )
+        assertTrue(draggedFast.height < held.height)
+        assertTrue(draggedFast.height >= rest.height * 0.78f - 0.1f)
+        assertTrue(draggedFast.width >= held.width)
+    }
 }

@@ -86,13 +86,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/sync/pull", get(rules::sync_pull))
         .route("/v1/sync/ack", post(rules::sync_ack))
         .route("/v1/device/revoke", post(rules::revoke_device))
-        // W2/W3 账本同步
+        // W2/W3 账本同步与双端共享
         .route("/v1/ledger/snapshot", get(ledger::snapshot))
         .route("/v1/ledger/push", post(ledger::push))
         .route("/v1/ledger/pull", get(ledger::pull))
         .route("/v1/ledger/ack", post(ledger::ack))
         .route("/v1/ledger/import/sources", get(ledger::import_sources))
         .route("/v1/ledger/import/source", get(ledger::import_source))
+        .route("/v1/ledger/shared/sources", get(ledger::shared_sources))
+        .route("/v1/ledger/shared/leave", post(ledger::shared_leave))
+        .route(
+            "/v1/ledger/shared/base-backup",
+            get(ledger::shared_base_backup),
+        )
         // X/AA 身份与能力
         .route("/v1/backup-capabilities", get(enrollment::capabilities))
         .route("/v1/backup-context", get(enrollment::backup_context))
