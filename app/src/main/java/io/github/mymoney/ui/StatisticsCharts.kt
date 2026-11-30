@@ -201,7 +201,8 @@ internal fun StatisticsMonthHeatmap(
         while (size % 7 != 0) add(null)
     }
     val onChosen = Color(ColorContrast.contrastingForeground(tint.toArgb()))
-    Column(verticalArrangement = Arrangement.spacedBy(AbSpacing.xs)) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Column(Modifier.widthIn(max = 460.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AbSpacing.xs)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AbSpacing.xs)) {
             listOf("一", "二", "三", "四", "五", "六", "日").forEach { weekday ->
                 Text(weekday, style = AbType.caption2, color = p.secondaryLabel,
@@ -293,6 +294,7 @@ internal fun StatisticsMonthHeatmap(
             }
         }
     }
+    }
 }
 
 private data class MonthSlotTarget(
@@ -340,7 +342,8 @@ internal fun StatisticsWeekMonthMorphChart(
     }
     val weekdayLabels = remember { listOf("一", "二", "三", "四", "五", "六", "日") }
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.widthIn(max = 460.dp).fillMaxWidth()) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
         val gapPx = with(density) { AbSpacing.xs.toPx() }
         val cellWidth = (maxWidth - AbSpacing.xs * 6) / 7f
@@ -562,6 +565,7 @@ internal fun StatisticsWeekMonthMorphChart(
                 }
             }
         }
+    }
     }
 }
 

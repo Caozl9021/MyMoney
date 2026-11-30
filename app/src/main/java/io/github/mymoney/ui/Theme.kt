@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import io.github.mymoney.ui.design.*
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalContext
@@ -77,12 +78,25 @@ fun MyMoneyTheme(
     val scaledDensity = remember(density.density, density.fontScale, textScale) {
         Density(density.density, density.fontScale * textScale)
     }
+    val configuration = LocalConfiguration.current
+    val windowLayout = remember(
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+        configuration.smallestScreenWidthDp,
+    ) {
+        computeWindowLayout(
+            widthDp = configuration.screenWidthDp,
+            heightDp = configuration.screenHeightDp,
+            smallestWidthDp = configuration.smallestScreenWidthDp,
+        )
+    }
     val colorScheme = remember(palette, roles, dark) {
         palette.materialScheme(roles, dark)
     }
 
     CompositionLocalProvider(
         LocalAbPalette provides palette,
+        LocalAbWindowLayout provides windowLayout,
         LocalTextSelectionColors provides TextSelectionColors(
             handleColor = roles.primary, backgroundColor = roles.primary.copy(alpha = .25f)),
         LocalReduceMotion provides reduceMotion,

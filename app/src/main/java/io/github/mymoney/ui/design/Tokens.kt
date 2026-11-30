@@ -270,6 +270,8 @@ val LocalReduceTransparency = compositionLocalOf { false }
 
 val LocalInModalSurface = compositionLocalOf { false }
 
+val LocalSurfaceColor = compositionLocalOf { Color.Unspecified }
+
 /**
  * 连续通透度映射到实时模糊半径（`0f` 厚雾磨砂 → `0.65f` 默认平衡 → `1f` 清亮透光），
  * 让高通透度在降低遮罩同时微收模糊厚度，避免前景把下方文字完全糊白。

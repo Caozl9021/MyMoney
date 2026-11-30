@@ -12,18 +12,23 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -103,18 +109,27 @@ import io.github.mymoney.data.LedgerConfig
 import io.github.mymoney.data.NoteTemplate
 import io.github.mymoney.data.NoteSuggester
 import io.github.mymoney.ui.design.CompactAbSwitch
+import io.github.mymoney.ui.design.AbWindowWidthClass
 import io.github.mymoney.ui.design.AppDialog
 import io.github.mymoney.ui.design.AppDialogActions
+import io.github.mymoney.ui.design.CategoryBadge
 import io.github.mymoney.ui.design.GlassBottomSheetBox
+import io.github.mymoney.ui.design.LocalAbWindowLayout
+import io.github.mymoney.ui.design.LocalInModalSurface
+import io.github.mymoney.ui.design.abHoverHighlight
 import io.github.mymoney.ui.design.floatingSheetViewportPadding
 import io.github.mymoney.ui.design.amountTint
 import io.github.mymoney.ui.design.AbEasing
+import androidx.compose.ui.graphics.luminance
 import io.github.mymoney.ui.design.AbIcons
 import io.github.mymoney.ui.design.AbMotion
 import io.github.mymoney.ui.design.AbRadius
+import io.github.mymoney.ui.design.AbSize
 import io.github.mymoney.ui.design.AbSpacing
+import io.github.mymoney.ui.design.AbSpring
 import io.github.mymoney.ui.design.AbTextButton
 import io.github.mymoney.ui.design.AbType
+import io.github.mymoney.ui.design.GlassCircleIconButton
 import io.github.mymoney.ui.design.abPressFeedback
 import io.github.mymoney.ui.design.displayTracking
 import io.github.mymoney.ui.design.tabular
@@ -135,6 +150,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -344,29 +360,53 @@ fun ConfirmSheet(
     }
 
     // ---- 进出场与下滑关闭 ----
+    val windowLayout = LocalAbWindowLayout.current
+    val isDualColumn = windowLayout.useDualColumnConfirmSheet
+    val isCentered = isDualColumn || (windowLayout.useCenteredConfirmCard && windowLayout.widthClass == AbWindowWidthClass.EXPANDED)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
-    val offsetY = remember { Animatable(if (reduceMotion || sharedAmountProgress != null) 0f else screenHeightPx) }
-    val animAlpha = remember { Animatable(if (reduceMotion && sharedAmountProgress == null) 0f else 1f) }
+    val centeredDriftPx = with(density) { 180.dp.toPx() }
+    val offsetY = remember(isCentered, sharedAmountProgress) {
+        Animatable(
+            when {
+                reduceMotion || sharedAmountProgress != null -> 0f
+                isCentered -> centeredDriftPx
+                else -> screenHeightPx
+            },
+        )
+    }
+    val animAlpha = remember(isCentered, sharedAmountProgress) {
+        Animatable(
+            if (sharedAmountProgress != null) 1f
+            else if (reduceMotion || isCentered) 0f
+            else 1f,
+        )
+    }
     var dragging by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableStateOf(0f) }
-    LaunchedEffect(reduceMotion, sharedAmountProgress == null) {
+    LaunchedEffect(reduceMotion, sharedAmountProgress == null, isCentered) {
         if (reduceMotion && sharedAmountProgress == null) {
             offsetY.snapTo(0f)
-            animAlpha.animateTo(1f, tween(140, easing = io.github.mymoney.ui.design.AbEasing.EaseOut))
+            animAlpha.animateTo(1f, tween(140, easing = AbEasing.EaseOut))
         } else if (sharedAmountProgress != null) {
             animAlpha.snapTo(1f)
             offsetY.snapTo(0f)
+        } else if (isCentered) {
+            launch { animAlpha.animateTo(1f, tween(180, easing = AbEasing.EaseOut)) }
+            launch { offsetY.animateTo(0f, AbSpring.modalFloat(false)) }
         } else {
             animAlpha.snapTo(1f)
-            offsetY.animateTo(0f, io.github.mymoney.ui.design.AbSpring.sheetFloat(false))
+            offsetY.animateTo(0f, AbSpring.sheetFloat(false))
         }
     }
-    LaunchedEffect(editorExiting, sharedAmountProgress == null, reduceMotion) {
+    LaunchedEffect(editorExiting, sharedAmountProgress == null, reduceMotion, isCentered) {
         if (editorExiting && sharedAmountProgress == null) {
-            if (reduceMotion) animAlpha.animateTo(0f, tween(110, easing = io.github.mymoney.ui.design.AbEasing.EaseOut))
-            else offsetY.animateTo(screenHeightPx, tween(180, easing = io.github.mymoney.ui.design.AbEasing.EaseOut))
+            if (reduceMotion) animAlpha.animateTo(0f, tween(110, easing = AbEasing.EaseOut))
+            else if (isCentered) {
+                launch { animAlpha.animateTo(0f, tween(130, easing = AbEasing.EaseOut)) }
+                launch { offsetY.animateTo(centeredDriftPx, tween(150, easing = AbEasing.EaseOut)) }
+            } else offsetY.animateTo(screenHeightPx, tween(180, easing = AbEasing.EaseOut))
         }
     }
 
@@ -393,11 +433,16 @@ fun ConfirmSheet(
             var delivered = false
             try {
                 if (reduceMotion) {
-                    animAlpha.animateTo(0f, tween(110, easing = io.github.mymoney.ui.design.AbEasing.EaseOut))
+                    animAlpha.animateTo(0f, tween(110, easing = AbEasing.EaseOut))
+                } else if (isCentered && dragVelocity == null) {
+                    coroutineScope {
+                        launch { animAlpha.animateTo(0f, tween(130, easing = AbEasing.EaseOut)) }
+                        launch { offsetY.animateTo(centeredDriftPx, tween(150, easing = AbEasing.EaseOut)) }
+                    }
                 } else if (dragVelocity != null) {
-                    offsetY.animateTo(screenHeightPx, io.github.mymoney.ui.design.AbSpring.sheetFloat(false), initialVelocity = dragVelocity)
+                    offsetY.animateTo(screenHeightPx, AbSpring.sheetFloat(false), initialVelocity = dragVelocity)
                 } else {
-                    offsetY.animateTo(screenHeightPx, tween(180, easing = io.github.mymoney.ui.design.AbEasing.EaseOut))
+                    offsetY.animateTo(screenHeightPx, tween(180, easing = AbEasing.EaseOut))
                 }
                 delivered = true
                 then()
@@ -424,8 +469,8 @@ fun ConfirmSheet(
     fun ignore() { if (!locked) { haptic.warn(); requestClose(action = onIgnore) } }
     LaunchedEffect(discardPrompt) {
         if (discardPrompt && offsetY.value > 0f) {
-            if (reduceMotion) offsetY.animateTo(0f, tween(110, easing = io.github.mymoney.ui.design.AbEasing.EaseOut))
-            else offsetY.animateTo(0f, io.github.mymoney.ui.design.AbSpring.sheetFloat(false))
+            if (reduceMotion) offsetY.animateTo(0f, tween(110, easing = AbEasing.EaseOut))
+            else offsetY.animateTo(0f, AbSpring.sheetFloat(false))
         }
     }
     if (discardPrompt) DiscardChangesDialog(onContinue = { discardPrompt = false; discardAction = null },
@@ -439,7 +484,8 @@ fun ConfirmSheet(
     val usePickerGlass = android.os.Build.VERSION.SDK_INT >= 31 &&
         LocalLiquidGlassEnabled.current && !LocalReduceTransparency.current && !reduceMotion
 
-    Box(Modifier.fillMaxSize().onGloballyPositioned { hostOrigin = it.boundsInRoot().topLeft }, contentAlignment = Alignment.BottomCenter) {
+    val sheetAlignment = if (isCentered) Alignment.Center else Alignment.BottomCenter
+    Box(Modifier.fillMaxSize().onGloballyPositioned { hostOrigin = it.boundsInRoot().topLeft }, contentAlignment = sheetAlignment) {
         Box(
             Modifier.fillMaxSize().then(
                 if (usePickerGlass && picker.open) Modifier.drawWithContent {
@@ -447,14 +493,15 @@ fun ConfirmSheet(
                     drawLayer(pickerBackdrop)
                 } else Modifier,
             ),
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = sheetAlignment,
         ) {
         // 压暗层：识别草稿回待确认；编辑器由宿主处理取消。
+        val maxDimAlpha = if (isCentered) (if (p.pageBg.luminance() < 0.1f) 0.46f else 0.36f) else 0.32f
         Box(
             Modifier.fillMaxSize()
                 .drawBehind {
                     val y = if (dragging) dragOffset else offsetY.value
-                    val base = (0.32f * (1f - (y / (screenHeightPx * 0.7f).coerceAtLeast(1f)))).coerceIn(0f, 0.32f)
+                    val base = (maxDimAlpha * (1f - (y / (screenHeightPx * 0.7f).coerceAtLeast(1f)))).coerceIn(0f, maxDimAlpha)
                     drawRect(Color.Black.copy(alpha = base * animAlpha.value * (sharedAmountProgress ?: 1f)))
                 }
                 .clickable(remember { MutableInteractionSource() }, indication = null, enabled = !locked) { dismiss() }
@@ -466,59 +513,108 @@ fun ConfirmSheet(
         // uses the remaining obstruction rather than adding two bottom gaps.
         BoxWithConstraints(
             Modifier.fillMaxSize().statusBarsPadding().padding(floatingSheetViewportPadding()),
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = sheetAlignment,
         ) {
+            val sheetMaxWidth = when {
+                isDualColumn -> 680.dp
+                windowLayout.useCenteredConfirmCard -> 520.dp
+                else -> 560.dp
+            }
+            val modalScale = if (isCentered && sharedAmountProgress == null) {
+                0.95f + 0.05f * animAlpha.value
+            } else {
+                1f
+            }
             GlassBottomSheetBox(
                 backdrop = backdrop,
                 backdropOrigin = backdropOrigin,
                 modifier = Modifier
-                    .widthIn(max = 560.dp).fillMaxWidth()
+                    .widthIn(max = sheetMaxWidth)
+                    .fillMaxWidth()
                     .graphicsLayer {
-                        translationY = if (dragging) dragOffset else offsetY.value
+                        translationY = if (dragging) dragOffset else if (isCentered) offsetY.value * 0.08f else offsetY.value
+                        scaleX = modalScale
+                        scaleY = modalScale
                         alpha = animAlpha.value * (sharedAmountProgress ?: 1f)
                     }
-                    .heightIn(max = maxHeight * 0.92f)
+                    .heightIn(max = maxHeight * if (isDualColumn) 0.88f else 0.92f)
+                    .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     .testTag("confirm-sheet"),
             ) {
-                Column(Modifier.fillMaxWidth()) {
-                io.github.mymoney.ui.design.SheetDragGrabber(
-                    enabled = !locked,
-                    offsetY = offsetY,
-                    onDragOffsetChange = { isDrag, nextOffset ->
-                        dragging = isDrag
-                        dragOffset = nextOffset
-                    },
-                    onDismiss = { if (!locked) dismiss() },
-                    onDragDismiss = { v -> if (!locked) dismiss(v) },
-                )
-
                 val assetAccount = assetAccounts.firstOrNull { it.name == account }
                 val transferEligible = assetAccounts.filter { !it.archived && it.initialized }
                 val fromTransfer = transferEligible.firstOrNull { it.name == account }
                 val toTransfer = transferEligible.firstOrNull { it.id == transferAccountId }
                 val transferValid = type != BillType.TRANSFER || fromTransfer != null && toTransfer != null && fromTransfer.id != toTransfer.id
+                val reimburseSwitch: (@Composable () -> Unit)? = if (type == BillType.EXPENSE) {
+                    {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = AbSpacing.s, end = AbSpacing.s)) {
+                            Text("可报销", style = AbType.caption1, color = p.secondaryLabel)
+                            CompactAbSwitch(checked = reimbursable, contentDescription = "可报销", onCheckedChange = { if (!locked) reimbursable = it })
+                        }
+                    }
+                } else null
 
-                Column(
-                    Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = AbSpacing.s),
-                    verticalArrangement = Arrangement.spacedBy(AbSpacing.s),
-                ) {
-                    // Keep the label attached to the amount, independently of the form row gaps.
+                val switchToType: (BillType) -> Unit = { next ->
+                    if (!locked) {
+                        touch(io.github.mymoney.data.CaptureFields.TYPE or io.github.mymoney.data.CaptureFields.CATEGORY or io.github.mymoney.data.CaptureFields.SUBCATEGORY)
+                        if (type != next) {
+                            haptic.tick(); picker.cancel()
+                            if (reimbursable && type == BillType.EXPENSE) pendingType = next
+                            else {
+                                type = next
+                                val nextGroups = LedgerConfig.groupsFor(next)
+                                val nextCategory = if (isNew && editableDetails && next != BillType.TRANSFER)
+                                    nextGroups.firstOrNull()?.name else null
+                                category = nextCategory
+                                subCategory = if (next == BillType.EXPENSE && nextCategory == "餐饮")
+                                    io.github.mymoney.data.MealRules.defaultSubCategoryForFood(timeMillis, nextGroups)
+                                else null
+                            }
+                        }
+                        importError = null
+                    }
+                }
+
+                pendingType?.let { next ->
+                    AppDialog(title = "改为${typeLabel(next)}", onDismiss = { pendingType = null }) {
+                        Text("这笔将不再可报销，已有的报销退回会在保存时撤销。", style = AbType.footnote, color = p.secondaryLabel)
+                        AppDialogActions(
+                            confirmLabel = "继续",
+                            onConfirm = {
+                                reimbursable = false
+                                type = next
+                                val nextGroups = LedgerConfig.groupsFor(next)
+                                val nextCategory = if (isNew && editableDetails && next != BillType.TRANSFER)
+                                    nextGroups.firstOrNull()?.name else null
+                                category = nextCategory
+                                subCategory = if (next == BillType.EXPENSE && nextCategory == "餐饮")
+                                    io.github.mymoney.data.MealRules.defaultSubCategoryForFood(timeMillis, nextGroups)
+                                else null
+                                pendingType = null
+                            },
+                            onDismiss = { pendingType = null },
+                        )
+                    }
+                }
+
+                @Composable
+                fun AmountHeroBlock(showIgnoreButton: Boolean, horizontalPad: androidx.compose.ui.unit.Dp) {
                     Column(
                         Modifier.padding(bottom = if (effectiveDuplicates.isNotEmpty()) AbSpacing.xs else 0.dp),
                         verticalArrangement = Arrangement.spacedBy(if (effectiveDuplicates.isNotEmpty()) 0.dp else AbSpacing.s),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = AbSpacing.xl)
+                            Modifier.fillMaxWidth().padding(horizontal = horizontalPad)
                                 .onGloballyPositioned { onAmountBounds?.invoke(it.boundsInRoot()) }
                                 .graphicsLayer { alpha = if (amountVisibility) 1f else 0f },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("¥", style = AbType.amountTitle, color = amountTint(p, type.name), modifier = Modifier.padding(end = 6.dp))
-                            val preferredAmountStyle = AbType.amountEntry.copy(color = amountTint(p, type.name),
-                                fontSize = AbType.amountEntry.fontSize / density.fontScale.coerceAtLeast(1f))
+                            val preferredAmountStyle = AbType.amountEntry.copy(
+                                color = amountTint(p, type.name),
+                                fontSize = AbType.amountEntry.fontSize / density.fontScale.coerceAtLeast(1f),
+                            )
                             val naturalWidth = amountMeasurer.measure(amount.text.ifBlank { "0.00" }, preferredAmountStyle, maxLines = 1, softWrap = false).size.width
                             val fit = if (amountWidth > 0) ((amountWidth - 2f) / naturalWidth.coerceAtLeast(1)).coerceIn(0.1f, 1f) else 1f
                             val amountStyle = preferredAmountStyle.displayTracking(preferredAmountStyle.fontSize.value * fit)
@@ -556,142 +652,73 @@ fun ConfirmSheet(
                                     }
                                 },
                             )
-                            val ignoreInteraction = remember { MutableInteractionSource() }
-                            Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
-                                .abPressFeedback(ignoreInteraction, enabled = !locked, pressedScale = 0.95f, pressedAlpha = 0.65f)
-                                .clickable(interactionSource = ignoreInteraction, indication = null, enabled = !locked) { ignore() }
-                                .semantics { role = Role.Button; contentDescription = if (editableDetails) "取消编辑" else "忽略，可在记录历史重新打开" },
-                                contentAlignment = Alignment.Center) { Text(ignoreLabel, style = AbType.footnote, color = p.secondaryLabel) }
+                            if (showIgnoreButton) {
+                                val ignoreInteraction = remember { MutableInteractionSource() }
+                                Box(
+                                    Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                                        .abPressFeedback(ignoreInteraction, enabled = !locked, pressedScale = 0.95f, pressedAlpha = 0.65f)
+                                        .clickable(interactionSource = ignoreInteraction, indication = null, enabled = !locked) { ignore() }
+                                        .semantics { role = Role.Button; contentDescription = if (editableDetails) "取消编辑" else "忽略，可在记录历史重新打开" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(ignoreLabel, style = AbType.footnote, color = p.secondaryLabel)
+                                }
+                            }
                         }
-                        if (amountInvalid) Text("请输入有效金额", color = p.red, style = AbType.caption1,
-                            modifier = Modifier.padding(horizontal = AbSpacing.xl).semantics { liveRegion = LiveRegionMode.Polite; error("金额无效") })
+                        if (amountInvalid) Text(
+                            "请输入有效金额",
+                            color = p.red,
+                            style = AbType.caption1,
+                            modifier = Modifier.padding(horizontal = horizontalPad)
+                                .semantics { liveRegion = LiveRegionMode.Polite; error("金额无效") },
+                        )
                         if (effectiveDuplicates.isNotEmpty()) DuplicateSuspectedNotice()
                     }
-                    Segmented(
-                        options = BillType.entries.map(::typeLabel), selected = BillType.entries.indexOf(type), enabled = !locked,
-                        onSelect = { index ->
-                            if (!locked) {
-                                touch(io.github.mymoney.data.CaptureFields.TYPE or io.github.mymoney.data.CaptureFields.CATEGORY or io.github.mymoney.data.CaptureFields.SUBCATEGORY)
-                                val next = BillType.entries[index]
-                                if (type != next) {
-                                    haptic.tick(); picker.cancel()
-                                    if (reimbursable && type == BillType.EXPENSE) pendingType = next
-                                    else {
-                                        type = next
-                                        val nextGroups = LedgerConfig.groupsFor(next)
-                                        val nextCategory = if (isNew && editableDetails && next != BillType.TRANSFER)
-                                            nextGroups.firstOrNull()?.name else null
-                                        category = nextCategory
-                                        subCategory = if (next == BillType.EXPENSE && nextCategory == "餐饮")
-                                            io.github.mymoney.data.MealRules.defaultSubCategoryForFood(timeMillis, nextGroups)
-                                        else null
-                                    }
-                                }
-                                importError = null
-                            }
-                        }, modifier = Modifier.padding(horizontal = AbSpacing.xl),
-                    )
-                    val reimburseSwitch: (@Composable () -> Unit)? = if (type == BillType.EXPENSE) {
-                        {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = AbSpacing.s, end = AbSpacing.s)) {
-                                Text("可报销", style = AbType.caption1, color = p.secondaryLabel)
-                                CompactAbSwitch(checked = reimbursable, contentDescription = "可报销", onCheckedChange = { if (!locked) reimbursable = it })
-                            }
-                        }
-                    } else null
-                    pendingType?.let { next ->
-                        AppDialog(title = "改为${typeLabel(next)}", onDismiss = { pendingType = null }) {
-                            Text("这笔将不再可报销，已有的报销退回会在保存时撤销。", style = AbType.footnote, color = p.secondaryLabel)
-                            AppDialogActions(
-                                confirmLabel = "继续",
-                                onConfirm = {
-                                    reimbursable = false
-                                    type = next
-                                    val nextGroups = LedgerConfig.groupsFor(next)
-                                    val nextCategory = if (isNew && editableDetails && next != BillType.TRANSFER)
-                                        nextGroups.firstOrNull()?.name else null
-                                    category = nextCategory
-                                    subCategory = if (next == BillType.EXPENSE && nextCategory == "餐饮")
-                                        io.github.mymoney.data.MealRules.defaultSubCategoryForFood(timeMillis, nextGroups)
-                                    else null
-                                    pendingType = null
-                                },
-                                onDismiss = { pendingType = null },
-                            )
-                        }
-                    }
-                    if (type == BillType.TRANSFER) {
-                        ChipRow(label = "转出账户", items = transferEligible.map { it.name }, selected = account, enabled = !locked,
-                            onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); account = name })
-                        ChipRow(label = "转入账户", items = transferEligible.map { it.name }, selected = toTransfer?.name, enabled = !locked,
-                            onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); transferAccountId = transferEligible.firstOrNull { it.name == name }?.id })
-                        if (transferEligible.size < 2) Text("请先在设置→资产为至少两个账户设置余额", style = AbType.caption1, color = p.secondaryLabel,
-                            modifier = Modifier.padding(horizontal = AbSpacing.xl))
-                        else if (fromTransfer != null && fromTransfer.id == toTransfer?.id) Text("转出和转入账户不能相同", style = AbType.caption1, color = p.red,
-                            modifier = Modifier.padding(horizontal = AbSpacing.xl))
-                    } else {
-                    if (groups.isEmpty()) EmptyLedgerPickerActions("分类", !locked,
-                        onAdd = { LedgerConfig.addGroup(type, it); configVersion++ }, onRestored = { configVersion++ })
-                    ChipRow(
-                        label = "分类", items = groups.map { it.name }, selected = category, enabled = !locked,
-                        displayName = { name -> if (category == name && subCategory != null) "$name · $subCategory" else name },
-                        onViewport = { categoryViewport = it },
-                        slideFor = { name -> groups.firstOrNull { it.name == name }?.subs?.isNotEmpty() == true },
-                        onSlideStart = { name, anchor -> currentOpenPicker(name, anchor, true) }, onSlideMove = picker::move,
-                        onSlideRelease = { picker.release()?.let { (group, sub) -> currentSelectSub(group, sub) } }, onSlideCancel = picker::cancel,
-                        onOpenSub = { name, anchor -> currentOpenPicker(name, anchor, false) },
-                        onToggle = { name ->
-                            if (!currentLocked) {
-                                touch(io.github.mymoney.data.CaptureFields.CATEGORY or io.github.mymoney.data.CaptureFields.SUBCATEGORY)
-                                haptic.tick()
-                                val nextCategory = if (category == name) null else name
-                                category = nextCategory
-                                subCategory = if (nextCategory == "餐饮")
-                                    io.github.mymoney.data.MealRules.defaultSubCategoryForFood(timeMillis, groups)
-                                else null
-                            }
-                        },
-                        trailing = reimburseSwitch,
-                    )
-                    if (accounts.isEmpty()) Text(
-                        "请先在资产中添加账户",
-                        style = AbType.caption1,
-                        color = p.secondaryLabel,
-                        modifier = Modifier.padding(horizontal = AbSpacing.xl),
-                    )
-                    ChipRow(label = "账户", items = accounts, selected = account, enabled = !locked,
-                        onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); account = if (account == name) null else name })
-                    }
-                    Column(Modifier.fillMaxWidth().padding(horizontal = AbSpacing.xl)) {
-                        CompactNoteField(note, !locked) { touch(io.github.mymoney.data.CaptureFields.NOTE); note = it; noteOrigin = NoteTemplate.USER; undo = null }
+                }
 
+                @Composable
+                fun NoteAndSuggestionsBlock(horizontalPad: androidx.compose.ui.unit.Dp) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = horizontalPad)) {
+                        CompactNoteField(note, !locked) { touch(io.github.mymoney.data.CaptureFields.NOTE); note = it; noteOrigin = NoteTemplate.USER; undo = null }
                     }
                     if (suggestions.isNotEmpty() || undo != null) LazyRow(
-                        contentPadding = PaddingValues(horizontal = AbSpacing.xl), horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
+                        contentPadding = PaddingValues(horizontal = horizontalPad),
+                        horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "备注建议" },
                     ) {
-                        undo?.let { previous -> item(key = "undo") { SuggestionBubble("撤销", accent = true, enabled = !locked) {
-                            touch(io.github.mymoney.data.CaptureFields.NOTE); haptic.tick(); note = previous; noteOrigin = NoteTemplate.USER; undo = null
-                        } } }
+                        undo?.let { previous ->
+                            item(key = "undo") {
+                                SuggestionBubble("撤销", accent = true, enabled = !locked) {
+                                    touch(io.github.mymoney.data.CaptureFields.NOTE); haptic.tick(); note = previous; noteOrigin = NoteTemplate.USER; undo = null
+                                }
+                            }
+                        }
                         itemsIndexed(suggestions, key = { _, suggestion -> "s:" + suggestion.label }) { _, suggestion ->
                             SuggestionBubble(suggestion.label, enabled = !locked) {
                                 touch(io.github.mymoney.data.CaptureFields.NOTE); haptic.tick(); undo = note; note = suggestion.note; noteOrigin = NoteTemplate.SUGGESTION
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = AbSpacing.xl), verticalAlignment = Alignment.CenterVertically) {
+                }
+
+                @Composable
+                fun TimeAndDetailsBlock(horizontalPad: androidx.compose.ui.unit.Dp) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = horizontalPad), verticalAlignment = Alignment.CenterVertically) {
                         val timeInteraction = remember { MutableInteractionSource() }
                         val canPickTime = editableDetails || type == BillType.TRANSFER
-                        Row(Modifier.weight(1f).heightIn(min = 48.dp)
-                            .then(
-                                if (canPickTime) {
-                                    Modifier
-                                        .abPressFeedback(timeInteraction, enabled = !locked, pressedScale = 0.985f, pressedAlpha = 0.72f)
-                                        .clickable(interactionSource = timeInteraction, indication = null, enabled = !locked) { picker.cancel(); timeOpen = true }
-                                        .semantics { role = Role.Button; contentDescription = "选择记账日期和时间" }
-                                } else Modifier,
-                            ),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
+                        Row(
+                            Modifier.weight(1f).heightIn(min = 48.dp)
+                                .then(
+                                    if (canPickTime) {
+                                        Modifier
+                                            .abPressFeedback(timeInteraction, enabled = !locked, pressedScale = 0.985f, pressedAlpha = 0.72f)
+                                            .clickable(interactionSource = timeInteraction, indication = null, enabled = !locked) { picker.cancel(); timeOpen = true }
+                                            .semantics { role = Role.Button; contentDescription = "选择记账日期和时间" }
+                                    } else Modifier,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
+                        ) {
                             Text("时间", style = AbType.caption1, color = p.secondaryLabel)
                             Text(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(timeMillis)), style = AbType.footnote.tabular(), color = p.label)
                         }
@@ -702,7 +729,7 @@ fun ConfirmSheet(
                         )
                     }
                     if (editableDetails && timeMillis > System.currentTimeMillis() && assetAccount?.initialized == true)
-                        Text("保存即更新当前余额", style = AbType.caption1, color = p.secondaryLabel, modifier = Modifier.padding(horizontal = AbSpacing.xl))
+                        Text("保存即更新当前余额", style = AbType.caption1, color = p.secondaryLabel, modifier = Modifier.padding(horizontal = horizontalPad))
                     AnimatedVisibility(
                         visible = detailsOpen,
                         enter = if (reduceMotion) fadeIn(tween(140, easing = AbEasing.EaseOut))
@@ -710,7 +737,7 @@ fun ConfirmSheet(
                         exit = if (reduceMotion) fadeOut(tween(110, easing = AbEasing.EaseOut))
                         else shrinkVertically(tween(180, easing = AbEasing.EaseOut)) + fadeOut(tween(130, easing = AbEasing.EaseOut)),
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = AbSpacing.xl), verticalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = horizontalPad), verticalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
                             Text("来源信息", style = AbType.caption1, color = p.secondaryLabel)
                             if (visualEditable) {
                                 OcrCorrectionField("商户", merchant, !locked) {
@@ -743,56 +770,292 @@ fun ConfirmSheet(
                                     enabled = !locked,
                                     onClick = { noteFillOpen = !noteFillOpen },
                                 )
-                                if(noteFillOpen && !locked) InlineMerchantNoteEditor(current(),templateSnapshot,onClose={noteFillOpen=false},onSaved={updated->
-                                    touch(io.github.mymoney.data.CaptureFields.NOTE); note=updated.note.orEmpty();noteOrigin=updated.noteOrigin;undo=null;noteFillOpen=false
+                                if (noteFillOpen && !locked) InlineMerchantNoteEditor(current(), templateSnapshot, onClose = { noteFillOpen = false }, onSaved = { updated ->
+                                    touch(io.github.mymoney.data.CaptureFields.NOTE); note = updated.note.orEmpty(); noteOrigin = updated.noteOrigin; undo = null; noteFillOpen = false
                                 })
                             }
                         }
                     }
-
                 }
 
-                // ---- 动作（固定在卡片底部，键盘弹出或展开建议时不顶出视口） ----
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = AbSpacing.xl)
-                        .padding(top = AbSpacing.xs, bottom = AbSpacing.l),
-                    verticalArrangement = Arrangement.spacedBy(AbSpacing.s),
-                ) {
-                    (errorMessage ?: importError)?.let {
-                        Text("操作未完成：$it", color = p.red, style = AbType.footnote,
-                            modifier = Modifier.semantics {
-                                liveRegion = LiveRegionMode.Polite
-                                error(it)
-                            })
-                    }
-                    displayedReviewNotice?.let { Text(it, style = AbType.footnote, color = p.secondaryLabel,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(AbSpacing.m),
+                @Composable
+                fun PrimarySaveFooter(horizontalPad: androidx.compose.ui.unit.Dp, bottomPad: androidx.compose.ui.unit.Dp) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad)
+                            .padding(top = AbSpacing.xs, bottom = bottomPad),
+                        verticalArrangement = Arrangement.spacedBy(AbSpacing.s),
                     ) {
-                        PrimaryButton(
-                            text = saveLabel,
-                            busy = saving,
-                            busyLabel = busyLabel,
-                            enabled = validAmount != null && transferValid && !locked,
-                            onClick = {
-                                if (validAmount != null && !saving && !dispatching) {
-                                    dispatching = true
-                                    try { onSave(current()) }
-                                    catch (error: IllegalArgumentException) {
-                                        dispatching = false
-                                        importError = error.message ?: "无法保存，请检查账单"
+                        (errorMessage ?: importError)?.let {
+                            Text(
+                                "操作未完成：$it",
+                                color = p.red,
+                                style = AbType.footnote,
+                                modifier = Modifier.semantics {
+                                    liveRegion = LiveRegionMode.Polite
+                                    error(it)
+                                },
+                            )
+                        }
+                        displayedReviewNotice?.let {
+                            Text(
+                                it,
+                                style = AbType.footnote,
+                                color = p.secondaryLabel,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AbSpacing.m)) {
+                            PrimaryButton(
+                                text = saveLabel,
+                                busy = saving,
+                                busyLabel = busyLabel,
+                                enabled = validAmount != null && transferValid && !locked,
+                                onClick = {
+                                    if (validAmount != null && !saving && !dispatching) {
+                                        dispatching = true
+                                        try { onSave(current()) }
+                                        catch (error: IllegalArgumentException) {
+                                            dispatching = false
+                                            importError = error.message ?: "无法保存，请检查账单"
+                                        }
                                     }
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
-            }
+
+                CompositionLocalProvider(LocalInModalSurface provides true) {
+                if (!isDualColumn) {
+                    Column(Modifier.fillMaxWidth()) {
+                        io.github.mymoney.ui.design.SheetDragGrabber(
+                            enabled = !locked,
+                            offsetY = offsetY,
+                            onDragOffsetChange = { isDrag, nextOffset ->
+                                dragging = isDrag
+                                dragOffset = nextOffset
+                            },
+                            onDismiss = { if (!locked) dismiss() },
+                            onDragDismiss = { v -> if (!locked) dismiss(v) },
+                        )
+
+                        Column(
+                            Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = AbSpacing.s),
+                            verticalArrangement = Arrangement.spacedBy(AbSpacing.s),
+                        ) {
+                            AmountHeroBlock(showIgnoreButton = true, horizontalPad = AbSpacing.xl)
+                            Segmented(
+                                options = BillType.entries.map(::typeLabel),
+                                selected = BillType.entries.indexOf(type),
+                                enabled = !locked,
+                                onSelect = { index -> switchToType(BillType.entries[index]) },
+                                modifier = Modifier.padding(horizontal = AbSpacing.xl),
+                            )
+                            if (type == BillType.TRANSFER) {
+                                ChipRow(label = "转出账户", items = transferEligible.map { it.name }, selected = account, enabled = !locked,
+                                    onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); account = name })
+                                ChipRow(label = "转入账户", items = transferEligible.map { it.name }, selected = toTransfer?.name, enabled = !locked,
+                                    onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); transferAccountId = transferEligible.firstOrNull { it.name == name }?.id })
+                                if (transferEligible.size < 2) Text("请先在设置→资产为至少两个账户设置余额", style = AbType.caption1, color = p.secondaryLabel,
+                                    modifier = Modifier.padding(horizontal = AbSpacing.xl))
+                                else if (fromTransfer != null && fromTransfer.id == toTransfer?.id) Text("转出和转入账户不能相同", style = AbType.caption1, color = p.red,
+                                    modifier = Modifier.padding(horizontal = AbSpacing.xl))
+                            } else {
+                                if (groups.isEmpty()) EmptyLedgerPickerActions("分类", !locked,
+                                    onAdd = { LedgerConfig.addGroup(type, it); configVersion++ }, onRestored = { configVersion++ })
+                                ChipRow(
+                                    label = "分类", items = groups.map { it.name }, selected = category, enabled = !locked,
+                                    displayName = { name -> if (category == name && subCategory != null) "$name · $subCategory" else name },
+                                    onViewport = { categoryViewport = it },
+                                    slideFor = { name -> groups.firstOrNull { it.name == name }?.subs?.isNotEmpty() == true },
+                                    onSlideStart = { name, anchor -> currentOpenPicker(name, anchor, true) }, onSlideMove = picker::move,
+                                    onSlideRelease = { picker.release()?.let { (group, sub) -> currentSelectSub(group, sub) } }, onSlideCancel = picker::cancel,
+                                    onOpenSub = { name, anchor -> currentOpenPicker(name, anchor, false) },
+                                    onToggle = { name ->
+                                        if (!currentLocked) {
+                                            touch(io.github.mymoney.data.CaptureFields.CATEGORY or io.github.mymoney.data.CaptureFields.SUBCATEGORY)
+                                            haptic.tick()
+                                            val nextCategory = if (category == name) null else name
+                                            category = nextCategory
+                                            subCategory = if (nextCategory == "餐饮")
+                                                io.github.mymoney.data.MealRules.defaultSubCategoryForFood(timeMillis, groups)
+                                            else null
+                                        }
+                                    },
+                                    trailing = reimburseSwitch,
+                                )
+                                if (accounts.isEmpty()) Text(
+                                    "请先在资产中添加账户",
+                                    style = AbType.caption1,
+                                    color = p.secondaryLabel,
+                                    modifier = Modifier.padding(horizontal = AbSpacing.xl),
+                                )
+                                ChipRow(label = "账户", items = accounts, selected = account, enabled = !locked,
+                                    onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); account = if (account == name) null else name })
+                            }
+                            NoteAndSuggestionsBlock(horizontalPad = AbSpacing.xl)
+                            TimeAndDetailsBlock(horizontalPad = AbSpacing.xl)
+                        }
+
+                        // ---- 动作（固定在卡片底部，键盘弹出或展开建议时不顶出视口） ----
+                        PrimarySaveFooter(horizontalPad = AbSpacing.xl, bottomPad = AbSpacing.l)
+                    }
+                } else {
+                    val isDark = p.pageBg.luminance() < 0.1f
+                    Column(Modifier.fillMaxWidth()) {
+                        // Top bar: Type selector + Close/Ignore action
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = AbSpacing.xl, end = AbSpacing.l, top = AbSpacing.l, bottom = AbSpacing.s),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AbSpacing.m),
+                        ) {
+                            Segmented(
+                                options = BillType.entries.map(::typeLabel),
+                                selected = BillType.entries.indexOf(type),
+                                enabled = !locked,
+                                onSelect = { index -> switchToType(BillType.entries[index]) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            val ignoreInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                Modifier
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(AbRadius.capsule))
+                                    .background(p.fill)
+                                    .abHoverHighlight(ignoreInteraction, shape = RoundedCornerShape(AbRadius.capsule), enabled = !locked)
+                                    .abPressFeedback(ignoreInteraction, enabled = !locked, pressedScale = 0.94f, pressedAlpha = 0.72f)
+                                    .clickable(interactionSource = ignoreInteraction, indication = null, enabled = !locked) { ignore() }
+                                    .padding(horizontal = 12.dp)
+                                    .semantics { role = Role.Button; contentDescription = if (editableDetails) "取消编辑" else "忽略，可在记录历史重新打开" },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(ignoreLabel, style = AbType.footnote, color = p.secondaryLabel)
+                                Icon(AbIcons.Close, contentDescription = null, tint = p.secondaryLabel, modifier = Modifier.size(14.dp))
+                            }
+                        }
+
+                        // Dual-Column Body (No IntrinsicSize.Min around verticalScroll)
+                        Row(
+                            Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxWidth()
+                                .padding(horizontal = AbSpacing.xl)
+                                .padding(bottom = AbSpacing.l),
+                            horizontalArrangement = Arrangement.spacedBy(AbSpacing.l),
+                        ) {
+                            // Left Column: Hero Amount + Category Visual 4-col Grid (or Transfer From/To)
+                            Column(
+                                Modifier
+                                    .weight(1.05f)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(AbSpacing.m),
+                            ) {
+                                AmountHeroBlock(showIgnoreButton = false, horizontalPad = 0.dp)
+                                if (type == BillType.TRANSFER) {
+                                    ChipRow(
+                                        label = "转出账户",
+                                        items = transferEligible.map { it.name },
+                                        selected = account,
+                                        enabled = !locked,
+                                        onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); account = name },
+                                    )
+                                    ChipRow(
+                                        label = "转入账户",
+                                        items = transferEligible.map { it.name },
+                                        selected = toTransfer?.name,
+                                        enabled = !locked,
+                                        onToggle = { name -> touch(io.github.mymoney.data.CaptureFields.ACCOUNT); haptic.tick(); transferAccountId = transferEligible.firstOrNull { it.name == name }?.id },
+                                    )
+                                    if (transferEligible.size < 2) {
+                                        Text("请先在设置→资产为至少两个账户设置余额", style = AbType.caption1, color = p.secondaryLabel)
+                                    } else if (fromTransfer != null && fromTransfer.id == toTransfer?.id) {
+                                        Text("转出和转入账户不能相同", style = AbType.caption1, color = p.red)
+                                    }
+                                } else {
+                                    DualColumnCategoryGrid(
+                                        groups = groups,
+                                        selectedCategory = category,
+                                        selectedSubCategory = subCategory,
+                                        enabled = !locked,
+                                        isDark = isDark,
+                                        onViewport = { categoryViewport = it },
+                                        onToggleGroup = { groupName ->
+                                            if (!currentLocked) {
+                                                touch(io.github.mymoney.data.CaptureFields.CATEGORY or io.github.mymoney.data.CaptureFields.SUBCATEGORY)
+                                                haptic.tick()
+                                                val nextCategory = if (category == groupName) null else groupName
+                                                category = nextCategory
+                                                subCategory = if (nextCategory == "餐饮")
+                                                    io.github.mymoney.data.MealRules.defaultSubCategoryForFood(timeMillis, groups)
+                                                else null
+                                            }
+                                        },
+                                        onSelectSub = { groupName, sub -> selectSub(groupName, sub, true) },
+                                        onOpenSubPicker = { groupName, anchor -> currentOpenPicker(groupName, anchor, false) },
+                                        onAddGroup = { LedgerConfig.addGroup(type, it); configVersion++ },
+                                        onRestored = { configVersion++ },
+                                    )
+                                }
+                            }
+
+                            // Right Column: Account, Reimbursable, Note/Suggestions, Time, Details, Fixed Save CTA
+                            val rightPaneShape = RoundedCornerShape(20.dp)
+                            Column(
+                                Modifier
+                                    .weight(0.95f)
+                                    .clip(rightPaneShape)
+                                    .background(if (isDark) Color(0x14FFFFFF) else Color(0x0B767680)),
+                            ) {
+                                Column(
+                                    Modifier
+                                        .weight(1f, fill = false)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(top = AbSpacing.m, bottom = AbSpacing.s),
+                                    verticalArrangement = Arrangement.spacedBy(AbSpacing.m),
+                                ) {
+                                    if (type != BillType.TRANSFER) {
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(horizontal = AbSpacing.m),
+                                            verticalArrangement = Arrangement.spacedBy(AbSpacing.xs),
+                                        ) {
+                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Text("账户", style = AbType.caption1, color = p.secondaryLabel, modifier = Modifier.weight(1f))
+                                                reimburseSwitch?.invoke()
+                                            }
+                                            if (accounts.isEmpty()) {
+                                                Text("请先在资产中添加账户", style = AbType.caption1, color = p.secondaryLabel)
+                                            } else {
+                                                FlowWrapAccountChips(
+                                                    items = accounts,
+                                                    selected = account,
+                                                    enabled = !locked,
+                                                    onToggle = { name ->
+                                                        touch(io.github.mymoney.data.CaptureFields.ACCOUNT)
+                                                        haptic.tick()
+                                                        account = if (account == name) null else name
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    NoteAndSuggestionsBlock(horizontalPad = AbSpacing.m)
+                                    TimeAndDetailsBlock(horizontalPad = AbSpacing.m)
+                                }
+                                PrimarySaveFooter(horizontalPad = AbSpacing.m, bottomPad = AbSpacing.m)
+                            }
+                        }
+                    }
+                }
+                }
             }
         }
         }
@@ -1094,4 +1357,223 @@ private fun typeLabel(type: BillType): String = when (type) {
     BillType.INCOME -> "收入"
     BillType.TRANSFER -> "转账"
     BillType.REFUND -> "退款"
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun DualColumnCategoryGrid(
+    groups: List<io.github.mymoney.data.CategoryGroup>,
+    selectedCategory: String?,
+    selectedSubCategory: String?,
+    enabled: Boolean,
+    isDark: Boolean,
+    onViewport: (Rect) -> Unit,
+    onToggleGroup: (String) -> Unit,
+    onSelectSub: (String, String) -> Unit,
+    onOpenSubPicker: (String, Rect) -> Unit,
+    onAddGroup: (String) -> Unit,
+    onRestored: () -> Unit,
+) {
+    val p = LocalAbPalette.current
+    val animDuration = if (LocalReduceMotion.current) 100 else AbMotion.selection
+    val activeGroup = remember(groups, selectedCategory) {
+        groups.firstOrNull { it.name == selectedCategory }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords -> if (coords.isAttached) onViewport(coords.boundsInRoot()) },
+        verticalArrangement = Arrangement.spacedBy(AbSpacing.s),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("分类", style = AbType.caption1, color = p.secondaryLabel)
+            if (selectedCategory != null) {
+                Text(
+                    text = if (selectedSubCategory != null) "$selectedCategory · $selectedSubCategory" else selectedCategory,
+                    style = AbType.caption1.copy(fontWeight = FontWeight.Medium),
+                    color = swatchFor(selectedCategory),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (groups.isEmpty()) {
+            EmptyLedgerPickerActions("分类", enabled, onAdd = onAddGroup, onRestored = onRestored)
+        } else {
+            val rows = remember(groups) { groups.chunked(4) }
+            val tileShape = RoundedCornerShape(14.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
+                rows.forEachIndexed { rowIdx, rowGroups ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
+                    ) {
+                        rowGroups.forEachIndexed { colIdx, group ->
+                            val index = rowIdx * 4 + colIdx
+                            val isSelected = selectedCategory == group.name
+                            val tint = swatchFor(group.name, index)
+                            val tileInteraction = remember(group.name) { MutableInteractionSource() }
+                            var tileBounds by remember { mutableStateOf(Rect.Zero) }
+                            val bgColor by androidx.compose.animation.animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    tint.copy(alpha = if (isDark) 0.28f else 0.16f)
+                                } else {
+                                    if (isDark) Color(0x14FFFFFF) else p.fill
+                                },
+                                animationSpec = tween(animDuration, easing = AbEasing.EaseOut),
+                                label = "dual-cat-bg",
+                            )
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .onGloballyPositioned { coords -> if (coords.isAttached) tileBounds = coords.boundsInRoot() }
+                                    .clip(tileShape)
+                                    .background(bgColor)
+                                    .abHoverHighlight(tileInteraction, shape = tileShape, enabled = enabled && !isSelected)
+                                    .abPressFeedback(tileInteraction, enabled = enabled, pressedScale = 0.94f, pressedAlpha = 0.80f)
+                                    .combinedClickable(
+                                        interactionSource = tileInteraction,
+                                        indication = null,
+                                        enabled = enabled,
+                                        onClick = { onToggleGroup(group.name) },
+                                        onLongClick = {
+                                            if (group.subs.isNotEmpty() && tileBounds != Rect.Zero) {
+                                                onOpenSubPicker(group.name, tileBounds)
+                                            }
+                                        },
+                                    )
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.RadioButton
+                                        selected = isSelected
+                                        contentDescription = group.name
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                CategoryBadge(category = group.name, tint = tint, size = 34.dp)
+                                Text(
+                                    text = group.name,
+                                    style = AbType.caption1.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (isSelected) p.label else p.secondaryLabel,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        repeat(4 - rowGroups.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+        val subs = activeGroup?.subs.orEmpty()
+        if (activeGroup != null && subs.isNotEmpty()) {
+            val activeTint = swatchFor(activeGroup.name)
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = AbSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(AbSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(AbSpacing.xs),
+            ) {
+                subs.forEach { sub ->
+                    val subSelected = selectedSubCategory == sub
+                    val chipInteraction = remember(sub) { MutableInteractionSource() }
+                    val chipShape = RoundedCornerShape(AbRadius.capsule)
+                    val subBg by androidx.compose.animation.animateColorAsState(
+                        targetValue = if (subSelected) activeTint.copy(alpha = if (isDark) 0.28f else 0.16f) else p.fill,
+                        animationSpec = tween(animDuration, easing = AbEasing.EaseOut),
+                        label = "dual-sub-bg",
+                    )
+                    Box(
+                        Modifier
+                            .clip(chipShape)
+                            .background(subBg)
+                            .abHoverHighlight(chipInteraction, shape = chipShape, enabled = enabled && !subSelected)
+                            .abPressFeedback(chipInteraction, enabled = enabled, pressedScale = 0.95f)
+                            .clickable(interactionSource = chipInteraction, indication = null, enabled = enabled) {
+                                onSelectSub(activeGroup.name, sub)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = sub,
+                            style = AbType.caption1.copy(
+                                fontWeight = if (subSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (subSelected) p.label else p.secondaryLabel,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FlowWrapAccountChips(
+    items: List<String>,
+    selected: String?,
+    enabled: Boolean,
+    onToggle: (String) -> Unit,
+) {
+    val p = LocalAbPalette.current
+    val isDark = p.pageBg.luminance() < 0.1f
+    val animDuration = if (LocalReduceMotion.current) 100 else AbMotion.selection
+    val chipShape = RoundedCornerShape(AbRadius.capsule)
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(AbSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(AbSpacing.xs),
+    ) {
+        items.forEach { name ->
+            val isSelected = selected == name
+            val chipInteraction = remember(name) { MutableInteractionSource() }
+            val bg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (isSelected) {
+                    p.accent.copy(alpha = if (isDark) 0.28f else 0.16f)
+                } else {
+                    if (isDark) Color(0x1FFFFFFF) else p.cardBg.copy(alpha = 0.88f)
+                },
+                animationSpec = tween(animDuration, easing = AbEasing.EaseOut),
+                label = "account-chip-bg",
+            )
+            val fg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (isSelected) p.accent else p.label,
+                animationSpec = tween(animDuration, easing = AbEasing.EaseOut),
+                label = "account-chip-fg",
+            )
+            Box(
+                Modifier
+                    .clip(chipShape)
+                    .background(bg)
+                    .abHoverHighlight(chipInteraction, shape = chipShape, enabled = enabled && !isSelected)
+                    .abPressFeedback(chipInteraction, enabled = enabled, pressedScale = 0.95f)
+                    .clickable(interactionSource = chipInteraction, indication = null, enabled = enabled) { onToggle(name) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .semantics {
+                        role = Role.RadioButton
+                        this.selected = isSelected
+                    },
+            ) {
+                Text(
+                    text = name,
+                    style = AbType.footnote.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }

@@ -3,6 +3,7 @@ package io.github.mymoney.data.ledgersync
 import io.github.mymoney.data.AssetAccount
 import io.github.mymoney.data.AssetEntry
 import io.github.mymoney.data.BillEntity
+import io.github.mymoney.data.CategoryGroup
 import io.github.mymoney.data.MiniJson
 import io.github.mymoney.data.Reimburse
 
@@ -162,11 +163,18 @@ object LedgerPayloadCodec {
         deletedAt = (payload["deletedAt"] as? Number)?.toLong(),
     )
 
+    data class LedgerMetaSnapshot(
+        val monthStartDay: Int,
+        val expenseGroups: List<CategoryGroup>,
+        val incomeGroups: List<CategoryGroup>,
+        val updatedAt: Long,
+    )
+
     // ---------------- 账本配置（meta:config） ----------------
     fun encodeMeta(
         monthStartDay: Int,
-        expenseGroups: List<io.github.mymoney.data.CategoryGroup>,
-        incomeGroups: List<io.github.mymoney.data.CategoryGroup>,
+        expenseGroups: List<CategoryGroup>,
+        incomeGroups: List<CategoryGroup>,
         updatedAt: Long,
     ): Map<String, Any?> = linkedMapOf(
         "syncId" to "config",
@@ -185,6 +193,34 @@ object LedgerPayloadCodec {
         },
         "updatedAt" to updatedAt,
     )
+
+    fun decodeMeta(payload: Map<*, *>, fallbackUpdatedAt: Long): LedgerMetaSnapshot {
+        val monthStartDay = ((payload["monthStartDay"] as? Number)?.toInt() ?: 1).coerceIn(1, 31)
+        val updatedAt = (payload["updatedAt"] as? Number)?.toLong() ?: fallbackUpdatedAt
+        return LedgerMetaSnapshot(
+            monthStartDay = monthStartDay,
+            expenseGroups = decodeCategoryGroups(payload["expenseCategories"]),
+            incomeGroups = decodeCategoryGroups(payload["incomeCategories"]),
+            updatedAt = updatedAt,
+        )
+    }
+
+    private fun decodeCategoryGroups(raw: Any?): List<CategoryGroup> {
+        val arr = raw as? List<*> ?: return emptyList()
+        return arr.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val name = (m["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val subs = (m["subs"] as? List<*>).orEmpty()
+                .mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                .distinct()
+            val iconKey = (m["iconKey"] as? String)?.trim()?.takeIf(String::isNotEmpty)
+            val colorHex = (m["colorHex"] as? String)?.trim()?.takeIf(String::isNotEmpty)
+            CategoryGroup(name = name, subs = subs, iconKey = iconKey, colorHex = colorHex)
+        }
+    }
+
+    fun decodePayloadMap(payloadJson: String): Map<*, *>? =
+        runCatching { MiniJson.decode(payloadJson) as? Map<*, *> }.getOrNull()
 
     fun decodeBillPayload(payloadJson: String): Map<*, *> =
         MiniJson.decode(payloadJson) as? Map<*, *> ?: throw IllegalArgumentException("账本条目内容不是对象")

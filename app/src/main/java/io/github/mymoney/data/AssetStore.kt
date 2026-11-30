@@ -57,6 +57,20 @@ object AssetStore {
         if (_ready.value) io.github.mymoney.systems.SystemIntegration.refresh(appContext)
     }
 
+    /** 远端同步落地或共享初始化后静默刷新内存基线与小组件，不反推回 Outbox，防止回环死循环。 */
+    suspend fun refreshFromSync() {
+        if (!::db.isInitialized || !::appContext.isInitialized) return
+        val snapshot = withContext(Dispatchers.IO) {
+            db.withTransaction { AssetSnapshot(db.assets().accounts(), db.assets().entries()) }
+        }
+        publishLock.withLock {
+            ledgerBaseline = snapshot
+        }
+        _accounts.value = snapshot.accounts
+        _entries.value = snapshot.entries
+        if (_ready.value) io.github.mymoney.systems.SystemIntegration.refresh(appContext)
+    }
+
     /**
      * 实时增量：把本次操作前后账户/流水的差异入 Outbox（按 itemId 原地合并）。
      * 所有写路径最终都会经过 [refresh]；账单联动流水由 BillWriter 在事务提交后显式调用无参版本。

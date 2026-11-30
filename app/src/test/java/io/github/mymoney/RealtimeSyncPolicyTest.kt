@@ -25,4 +25,9 @@ class RealtimeSyncPolicyTest {
         assertEquals("mymoney_realtime_sync", RealtimeSyncTrigger.WORK_NAME)
         assertFalse(RealtimeSyncTrigger.WORK_NAME.isBlank())
     }
+
+    @Test
+    fun foregroundPullCooldownIsFifteenSeconds() {
+        assertEquals(15_000L, RealtimeSyncTrigger.FOREGROUND_PULL_COOLDOWN_MS)
+    }
 }

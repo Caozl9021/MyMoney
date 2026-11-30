@@ -83,7 +83,7 @@ fn backup_snapshot_and_deletion_validation() {
         validate_snapshot(&p)
     };
 
-    for ver in [8, 9, 10, 11, 12] {
+    for ver in [8, 9, 10, 11, 12, 13] {
         let mut snap = json!({
             "kind": "MyMoneyBackup",
             "format": ver,
@@ -98,9 +98,9 @@ fn backup_snapshot_and_deletion_validation() {
         assert_eq!(schema, ver);
     }
 
-    // Invalid format 13
+    // Invalid format 14
     let bad =
-        json!({"kind": "MyMoneyBackup", "format": 13, "exportedAt": 1700000000002i64, "bills": []});
+        json!({"kind": "MyMoneyBackup", "format": 14, "exportedAt": 1700000000002i64, "bills": []});
     assert!(validate_val(&bad).is_err());
 
     // Duplicate syncId in format >= 10

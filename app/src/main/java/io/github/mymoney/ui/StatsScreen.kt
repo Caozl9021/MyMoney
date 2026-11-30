@@ -61,9 +61,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import kotlin.math.roundToLong
 
 private sealed interface StatisticsLoad {
@@ -74,15 +77,36 @@ private sealed interface StatisticsLoad {
 /** Full local calendar ranges; this page does not depend on the home page's recent window. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun StatsScreen(onOpenDetails: () -> Unit = {}, onOpenGroup: (StatisticsDrilldown) -> Unit = {}) {
+fun StatsScreen(
+    onOpenDetails: () -> Unit = {},
+    onOpenGroup: (StatisticsDrilldown) -> Unit = {},
+    onOpenBillFilter: (TabletBillRouteFilter) -> Unit = {},
+) {
     val p = LocalAbPalette.current
     val context = LocalContext.current
+    val windowLayout = LocalAbWindowLayout.current
     val db = remember(context) { AppDb.get(context) }
     val dao = remember(db) { db.bills() }
     val listState = rememberLazyListState()
+    val deepListState = rememberLazyListState()
     var periodName by rememberSaveable { mutableStateOf(StatisticsPeriod.WEEK.name) }
     val clock = rememberLedgerClock()
     val monthStartDay = rememberMonthStartDay()
+    var analyticsTab by rememberSaveable { mutableIntStateOf(0) } // 0 = 深度分析, 1 = 周期图环
+    var deepPeriodBack by rememberSaveable(monthStartDay) { mutableIntStateOf(0) }
+    var deepSelectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    val assetDisplayPrefs = remember(context) {
+        context.getSharedPreferences("asset_display", android.content.Context.MODE_PRIVATE)
+    }
+    var analyticsHidden by remember { mutableStateOf(assetDisplayPrefs.getBoolean("hide_amount", false)) }
+    DisposableEffect(assetDisplayPrefs) {
+        analyticsHidden = assetDisplayPrefs.getBoolean("hide_amount", false)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            if (key == "hide_amount") analyticsHidden = sp.getBoolean("hide_amount", false)
+        }
+        assetDisplayPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { assetDisplayPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var anchorDay by rememberSaveable { mutableLongStateOf(clock.date.toEpochDay()) }
     var type by rememberSaveable { mutableStateOf("EXPENSE") }
     var grouping by rememberSaveable { mutableIntStateOf(0) }
@@ -206,17 +230,118 @@ fun StatsScreen(onOpenDetails: () -> Unit = {}, onOpenGroup: (StatisticsDrilldow
         followsToday = false
         anchorDay = range.shift(amount).startDate.toEpochDay()
     }
+    val currentDeepPeriod = remember(clock, monthStartDay) {
+        LedgerMonthPeriod.containing(clock.date, monthStartDay, zone)
+    }
+    val observeDeep = windowLayout.useDualPane && analyticsTab == 0
+    val allDeepBills by remember(dao, observeDeep) {
+        if (observeDeep) dao.observeRange(Long.MIN_VALUE, Long.MAX_VALUE) else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val earliestDeepBillMillis by remember(dao, observeDeep) {
+        if (observeDeep) dao.observeEarliestTimeMillis().map { arrayOf(it) } else flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val deepMaxPeriodBack = remember(earliestDeepBillMillis, currentDeepPeriod) {
+        earliestDeepBillMillis?.get(0)?.let { currentDeepPeriod.periodsBackTo(it) }
+    }
+    LaunchedEffect(deepMaxPeriodBack) {
+        val limit = deepMaxPeriodBack
+        if (limit != null && deepPeriodBack > limit) deepPeriodBack = limit
+    }
+    val activeDeepPeriod = remember(currentDeepPeriod, deepPeriodBack) {
+        currentDeepPeriod.shift(-deepPeriodBack.toLong())
+    }
+    val deepSnapshot by produceState<DeepAnalyticsSnapshot?>(
+        initialValue = null,
+        observeDeep,
+        allDeepBills,
+        activeDeepPeriod,
+        deepSelectedCategory,
+        clock,
+    ) {
+        if (!observeDeep) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            TabletDashboardAnalytics.computeDeepAnalytics(
+                bills = allDeepBills,
+                period = activeDeepPeriod,
+                today = clock.date,
+                selectedCategory = deepSelectedCategory,
+                zone = zone,
+            )
+        }
+    }
+
     // 周期文字必须短到一行放得下：周用「10月第4周」，月用「2026年10月」。
     // 原来周写「2026-10-19 至 2026-10-25」，在 400dp 宽下被省略号截断。
     val shownRange = summary?.range ?: range
     val label = statisticsPeriodLabel(shownRange.period, shownRange)
+    val effectiveAnalyticsTab = if (windowLayout.useDualPane) analyticsTab else 1
     // 紧凑标题：统计页不在顶部占一块大标题，「统计」压在导航条里，
     // 省下的 69dp 直接给了趋势图（V1-01 的首屏量化目标）。
-    PageScaffold(title = "统计", listState = listState, compact = true, floatingHeader = true,
+    PageScaffold(
+        title = if (windowLayout.isTabletDevice) "分析" else "统计",
+        listState = if (effectiveAnalyticsTab == 0) deepListState else listState,
+        compact = true,
+        floatingHeader = true,
+        maxContentWidth = if (windowLayout.useDualPane) windowLayout.wideContentMaxWidth else windowLayout.singleColumnMaxWidth,
         actions = {
-            io.github.mymoney.ui.design.FloatingHeaderAction(AbIcons.List, "查看明细", onOpenDetails)
+            if (windowLayout.useDualPane && analyticsTab == 0) {
+                FloatingHeaderAction(
+                    if (analyticsHidden) AbIcons.EyeOff else AbIcons.Eye,
+                    if (analyticsHidden) "显示金额" else "隐藏金额",
+                ) {
+                    analyticsHidden = !analyticsHidden
+                    assetDisplayPrefs.edit().putBoolean("hide_amount", analyticsHidden).apply()
+                }
+            }
+            FloatingHeaderAction(AbIcons.List, "查看明细", onOpenDetails)
         },
     ) { padding ->
+        val modeSwitcher: @Composable () -> Unit = {
+            Segmented(
+                options = listOf("深度分析", "周期图环"),
+                selected = analyticsTab,
+                onSelect = { analyticsTab = it },
+                compact = true,
+                modifier = Modifier.width(184.dp),
+            )
+        }
+        AnimatedContent(
+            targetState = effectiveAnalyticsTab,
+            transitionSpec = {
+                fadeIn(tween(if (reduceMotion) 100 else 180, easing = AbEasing.EaseOut)) togetherWith
+                    fadeOut(tween(if (reduceMotion) 80 else 120, easing = AbEasing.EaseOut))
+            },
+            label = "stats-workbench-tab",
+            modifier = Modifier.fillMaxSize(),
+        ) { activeTab ->
+            if (activeTab == 0 && windowLayout.useDualPane) {
+                TabletAnalyticsWorkbench(
+                    snapshot = deepSnapshot,
+                    activePeriod = activeDeepPeriod,
+                    periodBack = deepPeriodBack,
+                    maxPeriodBack = deepMaxPeriodBack,
+                    hidden = analyticsHidden,
+                    onSelectCategory = { deepSelectedCategory = it },
+                    onSelectPeriodBack = { nextRaw ->
+                        val limit = deepMaxPeriodBack
+                        val next = nextRaw.coerceAtLeast(0).let { v -> if (limit != null) minOf(v, limit) else v }
+                        deepPeriodBack = next
+                    },
+                    onSelectPeriod = { targetPeriod ->
+                        val diff = ChronoUnit.MONTHS.between(targetPeriod.month, currentDeepPeriod.month).toInt().coerceAtLeast(0)
+                        val limit = deepMaxPeriodBack
+                        deepPeriodBack = if (limit != null) minOf(diff, limit) else diff
+                    },
+                    onDrillFilter = onOpenBillFilter,
+                    listState = deepListState,
+                    topPadding = padding.calculateTopPadding(),
+                    bottomPadding = padding.calculateBottomPadding(),
+                    modeSwitcher = modeSwitcher,
+                )
+            } else {
         LazyColumn(
             state = listState,
             // Pass topPadding through contentPadding so scrolled cards glide under the floating glass header.
@@ -275,64 +400,100 @@ fun StatsScreen(onOpenDetails: () -> Unit = {}, onOpenGroup: (StatisticsDrilldow
             // Navigation keeps the same structure in current and historical periods.
             // At large font sizes the period moves to its own row without squeezing the label.
             item(key = "period-and-type") {
-                Column(Modifier.padding(horizontal = AbSpacing.page).padding(bottom = AbSpacing.s),
-                    verticalArrangement = Arrangement.spacedBy(AbSpacing.xs)) {
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val stacked = maxWidth < 260.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-                        val switch: @Composable () -> Unit = {
-                            Segmented(
-                                options = listOf("周", "月"),
-                                selected = if (period == StatisticsPeriod.WEEK) 0 else 1,
-                                onSelect = {
-                                    val next = if (it == 0) StatisticsPeriod.WEEK.name else StatisticsPeriod.MONTH.name
-                                    if (periodName != next) {
-                                        periodName = next
-                                    }
-                                },
-                                compact = true,
-                                modifier = Modifier.width(112.dp),
+                val periodSwitch: @Composable () -> Unit = {
+                    Segmented(
+                        options = listOf("周", "月"),
+                        selected = if (period == StatisticsPeriod.WEEK) 0 else 1,
+                        onSelect = {
+                            val next = if (it == 0) StatisticsPeriod.WEEK.name else StatisticsPeriod.MONTH.name
+                            if (periodName != next) {
+                                periodName = next
+                            }
+                        },
+                        compact = true,
+                        modifier = Modifier.width(112.dp),
+                    )
+                }
+                val periodNavigation: @Composable RowScope.() -> Unit = {
+                    PeriodNavArrowButton(isPrevious = true, onClick = { shift(-1) })
+                    val labelInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 48.dp)
+                            .abPressFeedback(labelInteraction, enabled = !followsToday, pressedScale = 0.96f, pressedAlpha = 0.72f)
+                            .clip(RoundedCornerShape(AbRadius.capsule))
+                            .clickable(interactionSource = labelInteraction, indication = null, enabled = !followsToday, onClickLabel = "回到当前周期") {
+                                val todayEpoch = clock.date.toEpochDay()
+                                pendingSlideDir = if (anchorDay <= todayEpoch) 1L else -1L
+                                followsToday = true; anchorDay = todayEpoch
+                            }.semantics(mergeDescendants = true) {
+                                contentDescription = if (followsToday) label else "$label，点击回到当前周期"
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedContent(
+                            targetState = label,
+                            transitionSpec = {
+                                fadeIn(tween(if (reduceMotion) 100 else 150, easing = AbEasing.EaseOut)) togetherWith
+                                    fadeOut(tween(if (reduceMotion) 80 else 110, easing = AbEasing.EaseOut))
+                            },
+                            label = "stats-period-label",
+                        ) { shownLabel ->
+                            Text(
+                                shownLabel,
+                                style = AbType.footnote.copy(fontWeight = FontWeight.SemiBold).tabular(),
+                                color = if (followsToday) p.label else p.accent,
+                                maxLines = 1,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
                         }
-                        val navigation: @Composable RowScope.() -> Unit = {
-                            PeriodArrow(true) { shift(-1) }
-                            val labelInteraction = remember { MutableInteractionSource() }
-                            Box(Modifier.weight(1f).heightIn(min = 48.dp)
-                                .abPressFeedback(labelInteraction, enabled = !followsToday, pressedScale = 0.96f, pressedAlpha = 0.72f)
-                                .clip(RoundedCornerShape(AbRadius.capsule))
-                                .clickable(interactionSource = labelInteraction, indication = null, enabled = !followsToday, onClickLabel = "回到当前周期") {
-                                    val todayEpoch = clock.date.toEpochDay()
-                                    pendingSlideDir = if (anchorDay <= todayEpoch) 1L else -1L
-                                    followsToday = true; anchorDay = todayEpoch
-                                }.semantics(mergeDescendants = true) {
-                                    contentDescription = if (followsToday) label else "$label，点击回到当前周期"
-                                }, contentAlignment = Alignment.Center) {
-                                AnimatedContent(
-                                    targetState = label,
-                                    transitionSpec = {
-                                        fadeIn(tween(if (reduceMotion) 100 else 150, easing = AbEasing.EaseOut)) togetherWith
-                                            fadeOut(tween(if (reduceMotion) 80 else 110, easing = AbEasing.EaseOut))
-                                    },
-                                    label = "stats-period-label",
-                                ) { shownLabel ->
-                                    Text(shownLabel, style = AbType.footnote.copy(fontWeight = FontWeight.SemiBold).tabular(),
-                                        color = if (followsToday) p.label else p.accent,
-                                        maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                }
-                            }
-                            PeriodArrow(false) { shift(1) }
-                        }
-                        if (stacked) Column {
-                            switch()
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = navigation)
-                        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AbSpacing.xs)) {
-                            switch()
-                            navigation()
-                        }
                     }
-                    Segmented(listOf("支出", "收入", "退款"), listOf("EXPENSE", "INCOME", "REFUND").indexOf(type), {
-                        type = listOf("EXPENSE", "INCOME", "REFUND")[it]
-                    }, compact = true)
+                    PeriodNavArrowButton(isPrevious = false, onClick = { shift(1) })
+                }
+                val typeSwitch: @Composable (Modifier) -> Unit = { segMod ->
+                    Segmented(
+                        options = listOf("支出", "收入", "退款"),
+                        selected = listOf("EXPENSE", "INCOME", "REFUND").indexOf(type),
+                        onSelect = { type = listOf("EXPENSE", "INCOME", "REFUND")[it] },
+                        compact = true,
+                        modifier = segMod,
+                    )
+                }
+
+                if (windowLayout.useDualPane) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = AbSpacing.page)
+                            .padding(bottom = AbSpacing.m),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AbSpacing.m),
+                    ) {
+                        modeSwitcher()
+                        periodSwitch()
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, content = periodNavigation)
+                        typeSwitch(Modifier.width(216.dp))
+                    }
+                } else {
+                    Column(
+                        Modifier.padding(horizontal = AbSpacing.page).padding(bottom = AbSpacing.s),
+                        verticalArrangement = Arrangement.spacedBy(AbSpacing.xs),
+                    ) {
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val stacked = maxWidth < 260.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                            if (stacked) Column {
+                                periodSwitch()
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = periodNavigation)
+                            } else Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AbSpacing.xs),
+                            ) {
+                                periodSwitch()
+                                periodNavigation()
+                            }
+                        }
+                        typeSwitch(Modifier.fillMaxWidth())
+                    }
                 }
             }
             if (summary == null) {
@@ -377,7 +538,7 @@ fun StatsScreen(onOpenDetails: () -> Unit = {}, onOpenGroup: (StatisticsDrilldow
                             val activePeriod = activeRange.period
                             val activeLabel = statisticsPeriodLabel(activePeriod, activeRange)
                             val activeIsCurrent = activeRange == currentRange
-                            Column(Modifier.fillMaxWidth().padding(horizontal = AbSpacing.page)) {
+                            val summaryAndChartContent: @Composable () -> Unit = {
                                 // 摘要卡：主金额最大，其余口径并排。
                                 InsetGroup(Modifier.padding(bottom = AbCardDensity.gap)) {
                                     Column(Modifier.fillMaxWidth().padding(AbCardDensity.content),
@@ -406,114 +567,134 @@ fun StatsScreen(onOpenDetails: () -> Unit = {}, onOpenGroup: (StatisticsDrilldow
                                         StatisticsSecondaryGrid(activeSummary, type)
                                     }
                                 }
-                            if (activeSummary.count == 0) {
-                                Text("本周期没有账单，可用箭头查看其他周期。", color = p.secondaryLabel,
-                                    modifier = Modifier.padding(bottom = AbCardDensity.gap))
-                            }
-                            InsetGroup(Modifier.padding(bottom = AbCardDensity.gap)) {
-                                Column(Modifier.padding(AbCardDensity.content),
-                                    verticalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
-                                    val day = activeSummary.days.firstOrNull { it.date == selectedDate }
-                                    val peak = activeSummary.days.maxOfOrNull { it.amount(type) } ?: 0L
-                                    val rolledPeak = rememberRolledLong(peak)
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                                        Text("每日${statisticsShortTypeLabel(type)}", style = AbType.headline, color = p.label,
-                                            modifier = Modifier.weight(1f))
-                                        Text(
-                                            if (day == null) "最高 ${formatAmount(rolledPeak)}"
-                                            else "${statisticsDayLabel(day.date)} · ${formatAmount(day.amount(type))} · ${day.count(type)} 笔",
-                                            style = AbType.caption1.tabular(),
-                                            color = if (day == null) p.secondaryLabel else p.label,
-                                        )
-                                    }
-                                    val morphWeek = cachedWeekSummary
-                                    val morphMonth = cachedMonthSummary
-                                    val showMorph = !reduceMotion && morphWeek != null && morphMonth != null &&
-                                        (isMorphAnimating || kotlin.math.abs(periodMorphT.value - targetMorphT) > 0.002f)
-                                    if (showMorph) {
-                                        StatisticsWeekMonthMorphChart(
-                                            weekDays = morphWeek!!.days,
-                                            monthDays = morphMonth!!.days,
-                                            type = type,
-                                            morphT = periodMorphT.value,
-                                        )
-                                    } else if (activePeriod == StatisticsPeriod.MONTH) {
-                                        StatisticsMonthHeatmap(activeSummary.days, type, selectedDate, progress) {
-                                            selectedDate = if (selectedDate == it) null else it
-                                        }
-                                    } else {
-                                        StatisticsDailyChart(activeSummary.days, type, selectedDate, progress) {
-                                            selectedDate = if (selectedDate == it) null else it
-                                        }
-                                    }
+                                if (activeSummary.count == 0) {
+                                    Text("本周期没有账单，可用箭头查看其他周期。", color = p.secondaryLabel,
+                                        modifier = Modifier.padding(bottom = AbCardDensity.gap))
                                 }
-                            }
-                            val groups = if (grouping == 0) activeSummary.categories(type) else activeSummary.accounts(type)
-                            InsetGroup(Modifier.padding(bottom = AbCardDensity.gap).animateContentSize(AbSpring.morphSize(reduceMotion))) {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(
-                                            start = AbCardDensity.content,
-                                            end = AbCardDensity.content,
-                                            top = AbCardDensity.headerVertical,
-                                            bottom = AbSpacing.xs,
-                                        ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("构成占比", style = AbType.headline, color = p.label, modifier = Modifier.weight(1f))
-                                    Box(Modifier.width(116.dp)) {
-                                        Segmented(listOf("分类", "账户"), grouping, { grouping = it }, compact = true)
-                                    }
-                                }
-                                if (groups.isEmpty()) {
-                                    Text(
-                                        "本周期没有${statisticsTypeLabel(type)}记录。",
-                                        style = AbType.subhead,
-                                        color = p.secondaryLabel,
-                                        modifier = Modifier.padding(
-                                            start = AbCardDensity.content,
-                                            end = AbCardDensity.content,
-                                            bottom = AbCardDensity.content,
-                                        ),
-                                    )
-                                } else {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.xs),
-                                    ) {
-                                        StatisticsRing(groups, type, selectedGroup, progress, period = activePeriod) {
-                                            selectedGroup = if (selectedGroup == it) null else it
-                                        }
-                                    }
-                                    InsetDivider(inset = AbCardDensity.content)
-                                    groups.forEachIndexed { index, group ->
-                                        StatisticsBreakdownRow(
-                                            index = index,
-                                            group = group,
-                                            isAccount = grouping == 1,
-                                            isSelected = selectedGroup == group.name,
-                                            last = index == groups.lastIndex,
-                                        ) {
-                                            onOpenGroup(
-                                                StatisticsDrilldown(
-                                                    activeRange.fromMillis,
-                                                    activeRange.toMillis,
-                                                    type,
-                                                    group.name,
-                                                    grouping == 1,
-                                                    activeLabel,
-                                                ),
+                                InsetGroup(Modifier.padding(bottom = AbCardDensity.gap)) {
+                                    Column(Modifier.padding(AbCardDensity.content),
+                                        verticalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
+                                        val day = activeSummary.days.firstOrNull { it.date == selectedDate }
+                                        val peak = activeSummary.days.maxOfOrNull { it.amount(type) } ?: 0L
+                                        val rolledPeak = rememberRolledLong(peak)
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                                            Text("每日${statisticsShortTypeLabel(type)}", style = AbType.headline, color = p.label,
+                                                modifier = Modifier.weight(1f))
+                                            Text(
+                                                if (day == null) "最高 ${formatAmount(rolledPeak)}"
+                                                else "${statisticsDayLabel(day.date)} · ${formatAmount(day.amount(type))} · ${day.count(type)} 笔",
+                                                style = AbType.caption1.tabular(),
+                                                color = if (day == null) p.secondaryLabel else p.label,
                                             )
                                         }
+                                        val morphWeek = cachedWeekSummary
+                                        val morphMonth = cachedMonthSummary
+                                        val showMorph = !reduceMotion && morphWeek != null && morphMonth != null &&
+                                            (isMorphAnimating || kotlin.math.abs(periodMorphT.value - targetMorphT) > 0.002f)
+                                        if (showMorph) {
+                                            StatisticsWeekMonthMorphChart(
+                                                weekDays = morphWeek!!.days,
+                                                monthDays = morphMonth!!.days,
+                                                type = type,
+                                                morphT = periodMorphT.value,
+                                            )
+                                        } else if (activePeriod == StatisticsPeriod.MONTH) {
+                                            StatisticsMonthHeatmap(activeSummary.days, type, selectedDate, progress) {
+                                                selectedDate = if (selectedDate == it) null else it
+                                            }
+                                        } else {
+                                            StatisticsDailyChart(activeSummary.days, type, selectedDate, progress) {
+                                                selectedDate = if (selectedDate == it) null else it
+                                            }
+                                        }
                                     }
+                                }
+                            }
+                            val breakdownCardContent: @Composable () -> Unit = {
+                                val groups = if (grouping == 0) activeSummary.categories(type) else activeSummary.accounts(type)
+                                InsetGroup(Modifier.padding(bottom = AbCardDensity.gap).animateContentSize(AbSpring.morphSize(reduceMotion))) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = AbCardDensity.content,
+                                                end = AbCardDensity.content,
+                                                top = AbCardDensity.headerVertical,
+                                                bottom = AbSpacing.xs,
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("构成占比", style = AbType.headline, color = p.label, modifier = Modifier.weight(1f))
+                                        Box(Modifier.width(116.dp)) {
+                                            Segmented(listOf("分类", "账户"), grouping, { grouping = it }, compact = true)
+                                        }
+                                    }
+                                    if (groups.isEmpty()) {
+                                        Text(
+                                            "本周期没有${statisticsTypeLabel(type)}记录。",
+                                            style = AbType.subhead,
+                                            color = p.secondaryLabel,
+                                            modifier = Modifier.padding(
+                                                start = AbCardDensity.content,
+                                                end = AbCardDensity.content,
+                                                bottom = AbCardDensity.content,
+                                            ),
+                                        )
+                                    } else {
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.xs),
+                                        ) {
+                                            StatisticsRing(groups, type, selectedGroup, progress, period = activePeriod) {
+                                                selectedGroup = if (selectedGroup == it) null else it
+                                            }
+                                        }
+                                        InsetDivider(inset = AbCardDensity.content)
+                                        groups.forEachIndexed { index, group ->
+                                            StatisticsBreakdownRow(
+                                                index = index,
+                                                group = group,
+                                                isAccount = grouping == 1,
+                                                isSelected = selectedGroup == group.name,
+                                                last = index == groups.lastIndex,
+                                            ) {
+                                                onOpenGroup(
+                                                    StatisticsDrilldown(
+                                                        activeRange.fromMillis,
+                                                        activeRange.toMillis,
+                                                        type,
+                                                        group.name,
+                                                        grouping == 1,
+                                                        activeLabel,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (windowLayout.useDualPane) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = AbSpacing.page),
+                                    horizontalArrangement = Arrangement.spacedBy(AbSpacing.l),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Column(Modifier.weight(1.05f)) { summaryAndChartContent() }
+                                    Column(Modifier.weight(0.95f)) { breakdownCardContent() }
+                                }
+                            } else {
+                                Column(Modifier.fillMaxWidth().padding(horizontal = AbSpacing.page)) {
+                                    summaryAndChartContent()
+                                    breakdownCardContent()
                                 }
                             }
                         }
                     }
-                    }
                 }
+            }
+        }
             }
         }
     }
@@ -561,56 +742,6 @@ private fun rememberRolledLong(target: Long): Long {
     val activeTarget = settled ?: target
     val t = if (animGen == 0) 1f else if (startedGen == animGen) animT.value.coerceIn(0f, 1f) else 0f
     return from + ((activeTarget - from) * t).roundToLong()
-}
-
-@Composable
-private fun PeriodArrow(previous: Boolean, onClick: () -> Unit) {
-    val p = LocalAbPalette.current
-    val dark = p.pageBg.luminance() < 0.1f
-    val reduceMotion = LocalReduceMotion.current
-    val haptic = rememberAbHaptic()
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed && !reduceMotion) 0.90f else 1f,
-        AbSpring.bouncyFloat(reduceMotion),
-        label = "period-arrow-press",
-    )
-    Box(
-        Modifier.size(AbSize.minTouch)
-            .clip(CircleShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) {
-                haptic.select()
-                onClick()
-            }
-            .semantics { contentDescription = if (previous) "上一个周期" else "下一个周期" },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier.size(34.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
-                .shadow(
-                    elevation = if (dark) 3.dp else 1.5.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.08f),
-                    spotColor = Color.Black.copy(alpha = 0.08f),
-                )
-                .background(p.cardBg, CircleShape)
-                .border(0.85.dp, liquidSpecularRimBrush(isDark = dark, alphaScale = 0.85f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                AbIcons.ChevronRight,
-                null,
-                tint = p.label,
-                modifier = Modifier.size(16.dp).graphicsLayer(scaleX = if (previous) -1f else 1f),
-            )
-        }
-    }
 }
 
 /**
@@ -682,7 +813,7 @@ private fun StatisticsBreakdownRow(
     val swatch = swatchFor(group.name, index)
     val interaction = remember { MutableInteractionSource() }
     val rowBg by animateColorAsState(
-        if (isSelected) p.fill.copy(alpha = 0.65f) else p.cardBg,
+        if (isSelected) p.fill else p.cardBg,
         tween(if (reduceMotion) 110 else AbMotion.selection, easing = AbEasing.EaseOut),
         label = "stats-row-bg",
     )

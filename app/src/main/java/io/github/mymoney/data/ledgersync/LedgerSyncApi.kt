@@ -1,11 +1,16 @@
 package io.github.mymoney.data.ledgersync
 
+import io.github.mymoney.data.Backup
 import io.github.mymoney.data.MiniJson
 import io.github.mymoney.data.rulesync.DirectHttpTransport
 import io.github.mymoney.data.rulesync.FamilyTransport
+import io.github.mymoney.data.rulesync.LedgerBackupApi
+import io.github.mymoney.data.rulesync.RuleSyncApi
 import io.github.mymoney.data.rulesync.RuleSyncApiException
+import java.io.File
 import java.io.IOException
 import java.net.URL
+import java.util.UUID
 
 /**
  * W2 账本副本同步的客户端协议（v1/ledger 系列端点）。走与规则同步同一条 FamilyTransport
@@ -31,6 +36,7 @@ data class LedgerPushResult(
     val revision: Long?,
     val remoteRevision: Long?,
     val remote: LedgerRemoteItem?,
+    val error: String? = null,
 )
 
 data class LedgerChange(
@@ -61,6 +67,38 @@ data class LedgerImportSource(
     val ledgerId: String,
     val serverRevision: Long,
     val itemCount: Int,
+)
+
+data class SharedLedgerBackupInfo(
+    val id: String,
+    val sha256: String,
+    val sizeBytes: Long,
+    val billCount: Long,
+    val snapshotAt: String,
+    val uploadedAt: String,
+    val appVersion: String,
+    val backupSchema: Int,
+)
+
+data class SharedLedgerSource(
+    val deviceId: String,
+    val deviceName: String,
+    val ledgerId: String,
+    val serverRevision: Long,
+    val overlayItemCount: Int,
+    val lastSeenAt: String?,
+    val latestBackup: SharedLedgerBackupInfo?,
+)
+
+data class SharedLedgerPeer(
+    val deviceId: String,
+    val deviceName: String,
+    val lastSyncAt: String?,
+)
+
+data class SharedLedgerOverview(
+    val sources: List<SharedLedgerSource>,
+    val sharedPeers: List<SharedLedgerPeer>,
 )
 
 object LedgerSyncApi {
@@ -100,6 +138,7 @@ object LedgerSyncApi {
                 revision = (m["revision"] as? Number)?.toLong(),
                 remoteRevision = (m["remoteRevision"] as? Number)?.toLong(),
                 remote = (m["remote"] as? Map<*, *>)?.let { remoteItem(it) },
+                error = m["error"] as? String,
             )
         }
     }
@@ -168,6 +207,122 @@ object LedgerSyncApi {
             sourceRevision = number(map["sourceRevision"]).toLong(),
             items = items(map["items"]),
         )
+    }
+
+    /** 列出同一空间内可用于「共享同一本账」的其他在线设备，以及正在共用本机主账本的同伴。 */
+    fun sharedOverview(
+        serverUrl: String,
+        token: String,
+        transport: FamilyTransport = DirectHttpTransport(),
+    ): SharedLedgerOverview {
+        val json = request(serverUrl, "GET", "/v1/ledger/shared/sources", null, token, transport)
+        val map = json as? Map<*, *> ?: throw RuleSyncApiException("共享账本来源列表格式无效")
+        val rawSources = map["sources"] as? List<*> ?: emptyList<Any?>()
+        val sources = rawSources.mapNotNull { value ->
+            val m = value as? Map<*, *> ?: return@mapNotNull null
+            val backupMap = m["latestBackup"] as? Map<*, *>
+            val backup = backupMap?.let { b ->
+                val schema = (b["backupSchema"] as? Number)?.toInt() ?: Backup.FORMAT
+                SharedLedgerBackupInfo(
+                    id = text(b, "id"),
+                    sha256 = text(b, "sha256"),
+                    sizeBytes = (b["sizeBytes"] as? Number)?.toLong() ?: 0L,
+                    billCount = (b["billCount"] as? Number)?.toLong() ?: 0L,
+                    snapshotAt = text(b, "snapshotAt"),
+                    uploadedAt = text(b, "uploadedAt"),
+                    appVersion = text(b, "appVersion"),
+                    backupSchema = schema,
+                )
+            }
+            SharedLedgerSource(
+                deviceId = text(m, "deviceId"),
+                deviceName = text(m, "deviceName").ifBlank { "家庭设备" },
+                ledgerId = text(m, "ledgerId"),
+                serverRevision = number(m["serverRevision"]).toLong(),
+                overlayItemCount = (m["overlayItemCount"] as? Number)?.toInt() ?: 0,
+                lastSeenAt = m["lastSeenAt"] as? String,
+                latestBackup = backup,
+            )
+        }
+        val rawPeers = map["sharedPeers"] as? List<*> ?: emptyList<Any?>()
+        val sharedPeers = rawPeers.mapNotNull { value ->
+            val m = value as? Map<*, *> ?: return@mapNotNull null
+            val deviceId = text(m, "deviceId")
+            if (deviceId.isBlank()) return@mapNotNull null
+            SharedLedgerPeer(
+                deviceId = deviceId,
+                deviceName = text(m, "deviceName").ifBlank { "家庭设备" },
+                lastSyncAt = m["lastSyncAt"] as? String,
+            )
+        }
+        return SharedLedgerOverview(sources = sources, sharedPeers = sharedPeers)
+    }
+
+    /** 列出同一空间内可用于「共享同一本账」的其他在线设备及其最新基准全量备份。 */
+    fun sharedSources(
+        serverUrl: String,
+        token: String,
+        transport: FamilyTransport = DirectHttpTransport(),
+    ): List<SharedLedgerSource> = sharedOverview(serverUrl, token, transport).sources
+
+    /** 通知服务端当前设备已退出共享账本，使主账本端实时取消同伴标记。 */
+    fun leaveSharedLedger(
+        serverUrl: String,
+        token: String,
+        ledgerId: String,
+        transport: FamilyTransport = DirectHttpTransport(),
+    ) {
+        UUID.fromString(ledgerId)
+        request(
+            serverUrl,
+            "POST",
+            "/v1/ledger/shared/leave?ledgerId=$ledgerId",
+            emptyMap<String, Any>(),
+            token,
+            transport,
+        )
+    }
+
+    /** 流式下载同一空间共享账本的最新全量基准备份并校验 SHA-256 与长度。 */
+    fun downloadSharedBaseBackup(
+        serverUrl: String,
+        token: String,
+        ledgerId: String,
+        backup: SharedLedgerBackupInfo,
+        target: File,
+        transport: FamilyTransport = DirectHttpTransport(),
+    ): String {
+        UUID.fromString(ledgerId)
+        UUID.fromString(backup.id)
+        require(backup.sizeBytes in 1L..LedgerBackupApi.MAX_BYTES) { "基准备份大小无效" }
+        require(backup.backupSchema in 8..Backup.FORMAT) { "基准备份格式太新，请先升级 App" }
+        val base = serverUrl.trim().trimEnd('/')
+        val url = URL("$base/v1/ledger/shared/base-backup?ledgerId=$ledgerId&backupId=${backup.id}")
+        require(RuleSyncApi.isAllowedServiceUrl(url)) {
+            "家庭同步地址须使用 HTTPS、家庭私网 HTTP 或 http://<家庭服务地址>"
+        }
+        val headers = mapOf("Authorization" to "Bearer $token", "Accept" to "application/json")
+        val part = File(target.parentFile, target.name + ".part")
+        try {
+            transport.downloadToFile(
+                url.toString(),
+                headers,
+                part,
+                backup.sizeBytes,
+                backup.sha256,
+                LedgerBackupApi.MAX_BYTES,
+                120_000,
+            )
+            require(part.length() == backup.sizeBytes) { "基准备份长度与索引不一致" }
+            val text = part.readText(Charsets.UTF_8)
+            val decoded = Backup.decode(text)
+            require(decoded.bills.size.toLong() == backup.billCount) { "基准备份账单数与索引不一致" }
+            if (target.exists()) target.delete()
+            require(part.renameTo(target)) { "无法保存下载的基准备份" }
+            return text
+        } finally {
+            part.delete()
+        }
     }
 
     private fun remoteItem(row: Map<*, *>): LedgerRemoteItem = LedgerRemoteItem(

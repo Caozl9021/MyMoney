@@ -104,6 +104,26 @@ class LiquidGlassTabBar(
     private val shadowBleedPx = (18f * density).roundToInt()
 
     private val barHeightPx = AbSize.tabBarHeight.value * density
+    private val maxCapsuleWidthPx = (450f * density).roundToInt()
+    private var lastHostWidthPx = -1
+
+    /** 随宿主宽度变化（手机 / 平板竖屏 / 分屏拖拽）限制胶囊最大宽度并居中，防止拉成超长香肠。 */
+    fun updateHostWidth(hostWidthPx: Int) {
+        if (hostWidthPx <= 0 || hostWidthPx == lastHostWidthPx) return
+        lastHostWidthPx = hostWidthPx
+        val capsuleWidthPx = computeDockCapsuleWidthPx(hostWidthPx, sidePx, maxCapsuleWidthPx)
+        val targetWidth = capsuleWidthPx + shadowBleedPx * 2
+        val targetGravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        (layoutParams as? LayoutParams)?.let { lp ->
+            if (lp.width != targetWidth || lp.gravity != targetGravity || lp.leftMargin != 0 || lp.rightMargin != 0) {
+                lp.width = targetWidth
+                lp.gravity = targetGravity
+                lp.leftMargin = 0
+                lp.rightMargin = 0
+                layoutParams = lp
+            }
+        }
+    }
 
     init {
         clipChildren = false

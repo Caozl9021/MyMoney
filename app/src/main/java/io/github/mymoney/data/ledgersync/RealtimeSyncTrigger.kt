@@ -33,12 +33,16 @@ import kotlinx.coroutines.launch
 object RealtimeSyncTrigger {
     const val BACKGROUND_DEBOUNCE_MS = 8_000L
     const val FOREGROUND_IDLE_MS = 15_000L
+    const val FOREGROUND_PULL_COOLDOWN_MS = 15_000L
     const val WORK_NAME = "mymoney_realtime_sync"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeActivities = AtomicInteger(0)
     private val timerLock = Any()
     private var timer: Job? = null
+
+    @Volatile
+    private var lastForegroundSyncAt: Long = 0L
 
     @Volatile
     private var app: Application? = null
@@ -50,7 +54,9 @@ object RealtimeSyncTrigger {
         }
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
-                activeActivities.incrementAndGet()
+                if (activeActivities.incrementAndGet() == 1) {
+                    onEnterForeground()
+                }
             }
 
             override fun onActivityStopped(activity: Activity) {
@@ -63,6 +69,17 @@ object RealtimeSyncTrigger {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
+    }
+
+    private fun onEnterForeground() {
+        val application = app ?: return
+        if (!enabled(application)) return
+        val now = System.currentTimeMillis()
+        if (now - lastForegroundSyncAt < FOREGROUND_PULL_COOLDOWN_MS) return
+        lastForegroundSyncAt = now
+        scope.launch {
+            LedgerSyncCoordinator.syncSilently(application)
+        }
     }
 
     fun isForeground(): Boolean = activeActivities.get() > 0
@@ -92,12 +109,13 @@ object RealtimeSyncTrigger {
         }
     }
 
-    /** 立即排空（切后台、或用户手动点「立即同步」）。 */
+    /** 立即双向同步（切后台、App 启动补推、或开启同步开关）。 */
     fun flushNow(context: Context) {
         val application = context.applicationContext
         if (!enabled(application)) return
         cancelTimer()
-        scope.launch { push(application) }
+        lastForegroundSyncAt = System.currentTimeMillis()
+        scope.launch { sync(application) }
     }
 
     fun cancelTimer() {
@@ -112,7 +130,7 @@ object RealtimeSyncTrigger {
             timer?.cancel()
             timer = scope.launch {
                 delay(delayMillis)
-                push(context)
+                sync(context)
             }
         }
     }
@@ -123,19 +141,18 @@ object RealtimeSyncTrigger {
         cancelTimer()
         scope.launch {
             if (runCatching { LedgerSyncRepository.pendingCount(application) }.getOrDefault(0) > 0) {
-                push(application)
+                sync(application)
             }
         }
     }
 
-    private suspend fun push(context: Context) {
-        val pending = runCatching { LedgerSyncRepository.pendingCount(context) }.getOrDefault(0)
-        if (pending <= 0) return
+    private suspend fun sync(context: Context) {
         try {
-            LedgerSyncCoordinator.pushPending(context)
+            lastForegroundSyncAt = System.currentTimeMillis()
+            LedgerSyncCoordinator.syncNow(context)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // 断网/未开 Tailscale/服务端未启动：不打扰用户，交给 WorkManager 等网络恢复。
             scheduleWorker(context)
         }
@@ -155,7 +172,7 @@ object RealtimeSyncTrigger {
     }
 }
 
-/** 联网后由系统唤醒的补推任务；有网时一次 push 把 Outbox 排空。 */
+/** 联网后由系统唤醒的双向同步任务；有网时拉取远端更新并排空 Outbox。 */
 class RealtimeSyncWorker(
     appContext: Context,
     params: WorkerParameters,
@@ -164,7 +181,7 @@ class RealtimeSyncWorker(
         val context = applicationContext
         if (!RealtimeSyncTrigger.enabled(context)) return Result.success()
         return try {
-            LedgerSyncCoordinator.pushPending(context)
+            LedgerSyncCoordinator.syncNow(context)
             Result.success()
         } catch (e: CancellationException) {
             throw e

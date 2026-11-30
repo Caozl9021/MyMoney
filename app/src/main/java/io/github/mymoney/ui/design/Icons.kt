@@ -34,6 +34,29 @@ internal fun lucideIcon(name: String, vararg paths: String): ImageVector =
         }
     }.build()
 
+private fun floatingPanelIcon(name: String, framePath: String, innerFillPath: String): ImageVector =
+    ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        addPath(
+            pathData = addPathNodes(framePath),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2.0f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = null,
+        )
+        addPath(
+            pathData = addPathNodes(innerFillPath),
+            fill = SolidColor(Color.Black),
+            stroke = null,
+        )
+    }.build()
+
 object AbIcons {
 
     private fun line(name: String, vararg paths: String): ImageVector = lucideIcon(name, *paths)
@@ -182,5 +205,21 @@ object AbIcons {
         "M14.084 14.158a3 3 0 0 1-4.242-4.242",
         "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
         "M2 2l20 20",
+    )
+
+    val ArrowUp = line("arrowUp", "M12 19V5", "m5 12 7-7 7 7")
+    val ArrowDown = line("arrowDown", "M12 5v14", "m19 12-7 7-7-7")
+    val Minus = line("minus", "M5 12h14")
+
+    /** 平板悬浮顶部胶囊 / 悬浮左侧栏切换图标（内缩悬浮滑块造型）。 */
+    val PanelTop = floatingPanelIcon(
+        name = "panelTop",
+        framePath = "M5.5 4h13a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z",
+        innerFillPath = "M9.8 7h4.4a1.3 1.3 0 0 1 0 2.6H9.8a1.3 1.3 0 0 1 0-2.6z",
+    )
+    val PanelLeft = floatingPanelIcon(
+        name = "panelLeft",
+        framePath = "M5.5 4h13a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z",
+        innerFillPath = "M6.5 7h2.4a1.1 1.1 0 0 1 1.1 1.1v7.8a1.1 1.1 0 0 1-1.1 1.1H6.5a1.1 1.1 0 0 1-1.1-1.1V8.1A1.1 1.1 0 0 1 6.5 7z",
     )
 }

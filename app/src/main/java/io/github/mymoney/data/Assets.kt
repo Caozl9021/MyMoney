@@ -69,7 +69,9 @@ interface AssetDao {
     @Upsert suspend fun putMeta(meta: AssetMeta)
 
     // ---- W2 账本副本同步 ----
+    @Query("SELECT * FROM asset_accounts WHERE name=:name LIMIT 1") suspend fun accountByName(name: String): AssetAccount?
     @Query("SELECT * FROM asset_entries WHERE id=:id") suspend fun entryById(id: String): AssetEntry?
+    @Query("SELECT * FROM asset_entries WHERE reversalOf=:targetId LIMIT 1") suspend fun entryByReversalOf(targetId: String): AssetEntry?
     @Query("UPDATE asset_entries SET deletedAt=:deletedAt, updatedAt=:updatedAt WHERE id=:id") suspend fun markEntryDeleted(id: String, deletedAt: Long?, updatedAt: Long)
     @Update suspend fun updateEntry(entry: AssetEntry): Int
 }

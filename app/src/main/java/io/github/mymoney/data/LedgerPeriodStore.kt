@@ -24,5 +24,14 @@ object LedgerPeriodStore {
         io.github.mymoney.systems.SystemIntegration.refresh(context)
         runCatching { io.github.mymoney.data.ledgersync.RealtimeSyncTrigger.notifyMetaChanged(context) }
     }
+
+    /** 远端同步写入记账周期：静默更新，不反触发 notifyMetaChanged 避免回环。 */
+    @Synchronized fun saveFromSync(context: Context, value: Int) {
+        require(value in 1..31) { "每月起始日须为1–31日" }
+        init(context)
+        check(preferences!!.edit().putInt("month_start_day", value).commit()) { "保存记账周期失败，请重试" }
+        mutableDay.value = value
+        io.github.mymoney.systems.SystemIntegration.refresh(context)
+    }
     fun read(context: Context): Int { init(context); return day.value }
 }
