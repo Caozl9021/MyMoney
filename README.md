@@ -86,15 +86,15 @@
 ## 核心功能
 
 - **桌面即记 & 小组件**：极速记账（点击直达半透明速记弹窗）、7 日支出柱状图、资产 & 报销看板、`2×1` 月支出卡片。
-- **账本与统计**：自定义账期起始日与首页三点滑动切期；支持 **周 ↔ 月** 平滑切换、收支/退款占比圆环与分类/账户下钻明细。
-- **资产与报销**：账户余额随记账/转账事务联动；支持标记可报销账单并统一跟踪待报销；删除账单保留只读删除日志。
-- **细节体验**：麦穗品牌与 4 套主题色；Android 13+ 支持液态玻璃折射与分区域通透度调节（可一键关闭）。
+- **账本、统计与平板双栏**：自定义账期起始日与首页三点引导滑期（含右上角紧凑退款胶囊）；支持 **周 ↔ 月** 柱环变形、收支/退款占比圆环与分类/账户下钻明细；平板大屏自动切换为 5 栏液态玻璃侧栏/顶部悬浮胶囊导航，提供双栏总览、分析、明细抽屉与双栏居中记账确认卡。
+- **分类、资产与报销**：18 组支出 / 8 组收入默认分类、99 个分类图标 + 37 个金融资产图标与 16 色板；支持账户尾号/额度/账单日属性（Room v14）、4 位随机验证码安全删户（保留历史账单），账户余额与报销状态联动并保留只读删除日志。
+- **细节体验**：麦穗品牌与 4 套主题色；统一内缩中性灰选中底色与 `InsetSelectionHost` 可打断滑移动效；Android 13+ 支持液态玻璃折射与分区域通透度调节（可一键关闭）。
 
 ---
 
 ## 可选：自建个人云备份与 Web 看板
 
-如果你想把本机快照、实时增量同步与浏览器财务看板部署到自己的设备（NAS / 家用服务器 / VPS）上，仓库内自带了前端 [`web`](web) 与单二进制服务端 [`server-rs`](server-rs)（支持通过局域网或 Tailscale 等内网方式访问，管理台与连接码机制详见 [连接码速查](docs/CONNECT_CODE_QUICKSTART.md)）：
+如果你想把本机快照、多端共享账本双向同步与浏览器财务看板部署到自己的设备（NAS / 家用服务器 / VPS）上，仓库内自带了前端 [`web`](web) 与单二进制服务端 [`server-rs`](server-rs)（手机与平板可加入同一本账，支持主账本识别与 3-way 合并冲突裁决；支持通过局域网或 Tailscale 等内网方式访问，管理台与连接码机制详见 [连接码速查](docs/CONNECT_CODE_QUICKSTART.md)）：
 
 **前置准备**：PostgreSQL 数据库 + Rust 工具链 + Node.js（用于先打包前端静态资源嵌入服务端）。
 
@@ -157,7 +157,7 @@
 | :--- | :--- | :--- |
 | [Mozilla Rhino](https://github.com/mozilla/rhino) | MPL-2.0 | 本地执行识别规则 |
 | [AndroidLiquidGlassView](https://github.com/QmDeve/AndroidLiquidGlassView) | MIT | 液体玻璃折射（见 [LIQUIDGLASS-SOURCE.md](app/libs/LIQUIDGLASS-SOURCE.md)） |
-| [Lucide](https://github.com/lucide-icons/lucide) | ISC | 底部导航栏动态图标 |
+| [Lucide](https://github.com/lucide-icons/lucide) | ISC | 导航、分类（99 枚）与资产（37 枚）矢量图标 |
 | AndroidX / Jetpack Compose / Material 3 / Room | Apache-2.0 | UI 与本地数据库 |
 | Material Symbols | Apache-2.0 | 分类与功能图标 |
 
