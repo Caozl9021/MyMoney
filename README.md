@@ -16,7 +16,7 @@
 
 ---
 
-> 最新正式版：**`1.11.4 / 167`**（[Release `v1.11.4`](https://github.com/Caozl9021/MyMoney/releases/tag/v1.11.4)）  
+> 最新正式版：**`1.12.0 / 168`**（[Release `v1.12.0`](https://github.com/Caozl9021/MyMoney/releases/tag/v1.12.0)；更早：`v1.11.4`、`v1.11.3`）  
 > 从旧版升级请使用**同签名 Release APK** 直接覆盖安装，本机账单与设置会自动保留。
 
 ---
