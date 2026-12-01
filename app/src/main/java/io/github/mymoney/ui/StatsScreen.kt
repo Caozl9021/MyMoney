@@ -650,25 +650,35 @@ fun StatsScreen(
                                                 selectedGroup = if (selectedGroup == it) null else it
                                             }
                                         }
-                                        InsetDivider(inset = AbCardDensity.content)
-                                        groups.forEachIndexed { index, group ->
-                                            StatisticsBreakdownRow(
-                                                index = index,
-                                                group = group,
-                                                isAccount = grouping == 1,
-                                                isSelected = selectedGroup == group.name,
-                                                last = index == groups.lastIndex,
-                                            ) {
-                                                onOpenGroup(
-                                                    StatisticsDrilldown(
-                                                        activeRange.fromMillis,
-                                                        activeRange.toMillis,
-                                                        type,
-                                                        group.name,
-                                                        grouping == 1,
-                                                        activeLabel,
-                                                    ),
-                                                )
+                                        val firstSelected = groups.firstOrNull()?.name == selectedGroup
+                                        val topDivAlpha by animateFloatAsState(
+                                            targetValue = if (firstSelected) 0f else 1f,
+                                            animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+                                            label = "stats-top-div-alpha",
+                                        )
+                                        InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l, alpha = topDivAlpha)
+                                        InsetSelectionHost(
+                                            selectedKey = selectedGroup,
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = AbCardDensity.insetGroupVerticalPad),
+                                        ) {
+                                            groups.forEachIndexed { index, group ->
+                                                StatisticsBreakdownRow(
+                                                    index = index,
+                                                    group = group,
+                                                    isAccount = grouping == 1,
+                                                    isSelected = selectedGroup == group.name,
+                                                ) {
+                                                    onOpenGroup(
+                                                        StatisticsDrilldown(
+                                                            activeRange.fromMillis,
+                                                            activeRange.toMillis,
+                                                            type,
+                                                            group.name,
+                                                            grouping == 1,
+                                                            activeLabel,
+                                                        ),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -805,28 +815,28 @@ private fun StatisticsBreakdownRow(
     group: StatisticsGroup,
     isAccount: Boolean,
     isSelected: Boolean,
-    last: Boolean,
     onClick: () -> Unit,
 ) {
     val p = LocalAbPalette.current
-    val reduceMotion = LocalReduceMotion.current
     val swatch = swatchFor(group.name, index)
     val interaction = remember { MutableInteractionSource() }
-    val rowBg by animateColorAsState(
-        if (isSelected) p.fill else p.cardBg,
-        tween(if (reduceMotion) 110 else AbMotion.selection, easing = AbEasing.EaseOut),
-        label = "stats-row-bg",
-    )
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
-                .abPressFeedback(interaction, pressedScale = 0.988f, tintOverlay = true)
-                .background(rowBg)
+                .insetSelectionItem(group.name)
+                .abHoverHighlight(
+                    interactionSource = interaction,
+                    enabled = !isSelected,
+                    horizontalInset = AbCardDensity.insetRowHorizontal,
+                    verticalInset = AbCardDensity.insetRowVertical,
+                    cornerRadius = AbCardDensity.insetRowCorner,
+                )
+                .abPressFeedback(interaction, pressedScale = 0.988f, pressedAlpha = 0.78f)
                 .clickable(interactionSource = interaction, indication = null, onClick = onClick)
                 .semantics(mergeDescendants = true) { selected = isSelected }
-                .padding(horizontal = AbCardDensity.content, vertical = AbCardDensity.rowVertical),
+                .padding(horizontal = AbSpacing.l, vertical = AbCardDensity.rowVertical),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(AbSpacing.m),
         ) {

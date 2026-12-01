@@ -1,6 +1,7 @@
 package io.github.mymoney.ui.design
 
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -8,6 +9,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -43,18 +48,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +83,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,6 +108,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -267,12 +282,14 @@ fun InsetGroup(
 fun InsetDivider(
     inset: Dp = AbSize.separatorInset,
     endInset: Dp = inset.coerceAtMost(AbSize.separatorInset),
+    alpha: Float = 1f,
 ) {
     val p = LocalAbPalette.current
+    val effectiveAlpha = p.separator.alpha * alpha.coerceIn(0f, 1f)
     HorizontalDivider(
         modifier = Modifier.padding(start = inset, end = endInset),
         thickness = 0.5.dp,
-        color = p.separator,
+        color = p.separator.copy(alpha = effectiveAlpha),
     )
 }
 
@@ -285,6 +302,9 @@ fun InsetDivider(
  * @param trailing  右侧自定义内容（金额、开关…）
  * @param chevron   是否显示 >
  * @param dividerAbove 是否在本行上方画分隔线（组内非首行传 true）
+ * @param dividerAlpha 上方分隔线不透明度（用于选中行邻接分隔线平滑淡出）
+ * @param selected  是否为当前选中项（统一使用内缩中性灰圆角底色）
+ * @param selectionKey 若处于 [InsetSelectionHost] 内，传入稳定键值以启用同卡片滑块平滑滑移
  * @param destructive 主文字用红色（删除类操作）
  */
 @Composable
@@ -296,6 +316,9 @@ fun ListRow(
     trailing: (@Composable () -> Unit)? = null,
     chevron: Boolean = false,
     dividerAbove: Boolean = false,
+    dividerAlpha: Float = 1f,
+    selected: Boolean = false,
+    selectionKey: Any? = null,
     destructive: Boolean = false,
     titleStyle: TextStyle = AbType.body,
     /** 副标题行数上限。默认不限；右侧徽标较宽的行需要收成一行，否则长包名会从中间折断。 */
@@ -303,18 +326,56 @@ fun ListRow(
     onClick: (() -> Unit)? = null,
 ) {
     val p = LocalAbPalette.current
+    val inModal = LocalInModalSurface.current
+    val reduceMotion = LocalReduceMotion.current
+    val selectionHost = LocalInsetSelectionState.current
+    val useHostPill = selectionHost != null && selectionKey != null
     val haptic = rememberAbHaptic()
     val rowInteraction = remember(onClick != null) { MutableInteractionSource() }
+    val hInset = if (inModal) AbCardDensity.insetModalHorizontal else AbCardDensity.insetRowHorizontal
+    val vInset = if (inModal) AbCardDensity.insetModalVertical else AbCardDensity.insetRowVertical
+    val corner = if (inModal) AbCardDensity.insetModalCorner else AbCardDensity.insetRowCorner
+    val selectedBg by animateColorAsState(
+        targetValue = if (!useHostPill && selected) p.selectedRowBg else Color.Transparent,
+        animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+        label = "list-row-selected-bg",
+    )
     Column(Modifier.fillMaxWidth()) {
-        if (dividerAbove) InsetDivider(inset = if (leading != null) AbCardDensity.leadingInset else AbSize.separatorInset)
+        if (dividerAbove) {
+            InsetDivider(
+                inset = if (leading != null) AbCardDensity.leadingInset else AbSize.separatorInset,
+                alpha = dividerAlpha,
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = AbSize.minTouch)
                 .then(
+                    if (useHostPill) {
+                        Modifier.insetSelectionItem(selectionKey!!)
+                    } else Modifier,
+                )
+                .then(
+                    if (!useHostPill && (selected || selectedBg.alpha > 0.005f)) {
+                        Modifier.insetSelectedRowBackground(
+                            color = selectedBg,
+                            horizontalInset = hInset,
+                            verticalInset = vInset,
+                            cornerRadius = corner,
+                        )
+                    } else Modifier,
+                )
+                .then(
                     if (onClick != null) {
                         Modifier
-                            .abHoverHighlight(rowInteraction, shape = RoundedCornerShape(AbRadius.row))
+                            .abHoverHighlight(
+                                interactionSource = rowInteraction,
+                                enabled = !selected,
+                                horizontalInset = hInset,
+                                verticalInset = vInset,
+                                cornerRadius = corner,
+                            )
                             .abPressFeedback(
                                 interactionSource = rowInteraction,
                                 pressedScale = 0.992f,
@@ -355,7 +416,13 @@ fun ListRow(
                 }
             }
             trailing?.invoke()
-            if (chevron) {
+            AnimatedVisibility(
+                visible = chevron,
+                enter = fadeIn(tween(if (reduceMotion) 80 else 180, easing = AbEasing.SmoothFade)) +
+                    expandHorizontally(tween(if (reduceMotion) 80 else 180, easing = AbEasing.SmoothFade), expandFrom = Alignment.End),
+                exit = fadeOut(tween(if (reduceMotion) 70 else 140, easing = AbEasing.SmoothFade)) +
+                    shrinkHorizontally(tween(if (reduceMotion) 70 else 140, easing = AbEasing.SmoothFade), shrinkTowards = Alignment.End),
+            ) {
                 Icon(
                     imageVector = AbIcons.ChevronRight,
                     contentDescription = null,
@@ -2142,22 +2209,211 @@ internal fun DrivenDualCardRow(
     }
 }
 
-/** iPadOS 风格列表选中态：卡内内缩圆角柔底胶囊，避免全宽直边色块或硬竖条。 */
+private fun DrawScope.drawInsetRoundRect(
+    color: Color,
+    horizontalInset: Dp,
+    verticalInset: Dp,
+    cornerRadius: Dp,
+) {
+    if (color.alpha <= 0.005f) return
+    val hPad = horizontalInset.toPx()
+    val vPad = verticalInset.toPx()
+    val r = cornerRadius.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(hPad, vPad),
+        size = Size((size.width - hPad * 2f).coerceAtLeast(1f), (size.height - vPad * 2f).coerceAtLeast(1f)),
+        cornerRadius = CornerRadius(r, r),
+    )
+}
+
+/** 列表/卡片内选中态：留足四边内边距与外层卡片同心的中性灰圆角底。 */
 internal fun Modifier.insetSelectedRowBackground(
     color: Color,
-    horizontalInset: Dp = 6.dp,
-    verticalInset: Dp = 3.dp,
-    cornerRadius: Dp = 14.dp,
+    horizontalInset: Dp = AbCardDensity.insetRowHorizontal,
+    verticalInset: Dp = AbCardDensity.insetRowVertical,
+    cornerRadius: Dp = AbCardDensity.insetRowCorner,
 ): Modifier = drawBehind {
-    if (color.alpha > 0.005f) {
-        val hPad = horizontalInset.toPx()
-        val vPad = verticalInset.toPx()
-        val r = cornerRadius.toPx()
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(hPad, vPad),
-            size = Size((size.width - hPad * 2f).coerceAtLeast(1f), (size.height - vPad * 2f).coerceAtLeast(1f)),
-            cornerRadius = CornerRadius(r, r),
+    drawInsetRoundRect(color, horizontalInset, verticalInset, cornerRadius)
+}
+
+internal class InsetSelectionState {
+    var hostCoords: LayoutCoordinates? = null
+    val itemCoords = mutableMapOf<Any, LayoutCoordinates>()
+    val bounds = mutableStateMapOf<Any, Pair<Float, Float>>()
+
+    fun syncKey(key: Any) {
+        val host = hostCoords
+        val coords = itemCoords[key]
+        if (host != null && host.isAttached && coords != null && coords.isAttached) {
+            val top = host.localPositionOf(coords, Offset.Zero).y
+            val height = coords.size.height.toFloat()
+            val next = top to height
+            if (bounds[key] != next) {
+                bounds[key] = next
+            }
+        }
+    }
+
+    fun syncAll() {
+        val host = hostCoords ?: return
+        if (!host.isAttached) return
+        val keys = itemCoords.keys.toList()
+        for (k in keys) {
+            syncKey(k)
+        }
+    }
+}
+
+internal val LocalInsetSelectionState = staticCompositionLocalOf<InsetSelectionState?> { null }
+
+@Composable
+internal fun Modifier.insetSelectionItem(key: Any): Modifier {
+    val hostState = LocalInsetSelectionState.current ?: return this
+    DisposableEffect(hostState, key) {
+        onDispose {
+            hostState.itemCoords.remove(key)
+            hostState.bounds.remove(key)
+        }
+    }
+    return this.onGloballyPositioned { coords ->
+        hostState.itemCoords[key] = coords
+        hostState.syncKey(key)
+    }
+}
+
+/**
+ * 卡片/容器内可单选列表的滑动灰色底块宿主：
+ * - 同容器内切换选中项：灰色圆角底块按物理弹簧平滑滑移并过渡目标行高度；
+ * - 初次选中 / 跨卡片切换 / 取消选中：底块平滑淡入淡出（260ms EaseInOut）。
+ */
+@Composable
+internal fun InsetSelectionHost(
+    selectedKey: Any?,
+    modifier: Modifier = Modifier,
+    horizontalInset: Dp = AbCardDensity.insetRowHorizontal,
+    verticalInset: Dp = AbCardDensity.insetRowVertical,
+    cornerRadius: Dp = AbCardDensity.insetRowCorner,
+    suppressed: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val p = LocalAbPalette.current
+    val reduceMotion = LocalReduceMotion.current
+    val state = remember { InsetSelectionState() }
+    val animatedTop = remember { Animatable(0f) }
+    val animatedHeight = remember { Animatable(0f) }
+    val animatedAlpha = remember { Animatable(0f) }
+    var hasInitialized by remember { mutableStateOf(false) }
+    var activeVisible by remember { mutableStateOf(false) }
+    var lastSelectedKey by remember { mutableStateOf<Any?>(null) }
+
+    val currentSelectedKey by rememberUpdatedState(selectedKey)
+    val currentSuppressed by rememberUpdatedState(suppressed)
+
+    LaunchedEffect(state, reduceMotion) {
+        snapshotFlow {
+            val k = currentSelectedKey
+            val sup = currentSuppressed
+            Triple(k, sup, if (!sup && k != null) state.bounds[k] else null)
+        }.collectLatest { (key, sup, rect) ->
+            if (sup || key == null) {
+                if (hasInitialized && activeVisible) {
+                    activeVisible = false
+                    lastSelectedKey = null
+                    animatedAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+                    )
+                } else if (!hasInitialized) {
+                    hasInitialized = true
+                    activeVisible = false
+                    lastSelectedKey = null
+                    animatedAlpha.snapTo(0f)
+                }
+            } else if (rect == null) {
+                if (hasInitialized && activeVisible) {
+                    activeVisible = false
+                    lastSelectedKey = null
+                    animatedAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+                    )
+                }
+            } else {
+                val (targetTop, targetH) = rect
+                if (!hasInitialized) {
+                    animatedTop.snapTo(targetTop)
+                    animatedHeight.snapTo(targetH)
+                    animatedAlpha.snapTo(1f)
+                    hasInitialized = true
+                    activeVisible = true
+                    lastSelectedKey = key
+                } else if (!activeVisible) {
+                    animatedTop.snapTo(targetTop)
+                    animatedHeight.snapTo(targetH)
+                    activeVisible = true
+                    lastSelectedKey = key
+                    animatedAlpha.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+                    )
+                } else if (lastSelectedKey != key) {
+                    lastSelectedKey = key
+                    val moveSpec = if (reduceMotion) {
+                        tween<Float>(90, easing = AbEasing.SmoothFade)
+                    } else {
+                        spring(dampingRatio = 0.90f, stiffness = 520f)
+                    }
+                    coroutineScope {
+                        launch { animatedTop.animateTo(targetTop, moveSpec) }
+                        launch { animatedHeight.animateTo(targetH, moveSpec) }
+                        if (animatedAlpha.value < 0.99f) {
+                            launch {
+                                animatedAlpha.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(if (reduceMotion) 80 else 150, easing = AbEasing.SmoothFade),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (!animatedTop.isRunning) animatedTop.snapTo(targetTop)
+                    if (!animatedHeight.isRunning) animatedHeight.snapTo(targetH)
+                }
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalInsetSelectionState provides state) {
+        Column(
+            modifier = modifier
+                .onGloballyPositioned { coords ->
+                    state.hostCoords = coords
+                    state.syncAll()
+                }
+                .drawBehind {
+                    val key = currentSelectedKey
+                    val initialRect = if (!hasInitialized && !currentSuppressed && key != null) state.bounds[key] else null
+                    val drawTop = initialRect?.first ?: animatedTop.value
+                    val drawH = initialRect?.second ?: animatedHeight.value
+                    val drawAlpha = if (initialRect != null) 1f else animatedAlpha.value
+                    if (drawAlpha > 0.005f && drawH > 1f) {
+                        val hPad = horizontalInset.toPx()
+                        val vPad = verticalInset.toPx()
+                        val r = cornerRadius.toPx()
+                        val c = p.selectedRowBg
+                        drawRoundRect(
+                            color = c.copy(alpha = c.alpha * drawAlpha),
+                            topLeft = Offset(hPad, drawTop + vPad),
+                            size = Size(
+                                (size.width - hPad * 2f).coerceAtLeast(1f),
+                                (drawH - vPad * 2f).coerceAtLeast(1f),
+                            ),
+                            cornerRadius = CornerRadius(r, r),
+                        )
+                    }
+                },
+            content = content,
         )
     }
 }
@@ -2264,6 +2520,9 @@ fun Modifier.abHoverHighlight(
     interactionSource: MutableInteractionSource,
     shape: Shape = RoundedCornerShape(AbRadius.row),
     enabled: Boolean = true,
+    horizontalInset: Dp = 0.dp,
+    verticalInset: Dp = 0.dp,
+    cornerRadius: Dp? = null,
 ): Modifier {
     val p = LocalAbPalette.current
     val hovered by interactionSource.collectIsHoveredAsState()
@@ -2273,7 +2532,12 @@ fun Modifier.abHoverHighlight(
         animationSpec = tween(if (reduceMotion) 60 else 120, easing = AbEasing.EaseOut),
         label = "ab-hover-highlight",
     )
-    return this.clip(shape).background(tint)
+    return if (horizontalInset > 0.dp || verticalInset > 0.dp || cornerRadius != null) {
+        val resolvedCorner = cornerRadius ?: AbCardDensity.insetRowCorner
+        this.drawBehind { drawInsetRoundRect(tint, horizontalInset, verticalInset, resolvedCorner) }
+    } else {
+        this.clip(shape).background(tint)
+    }
 }
 
 @Composable

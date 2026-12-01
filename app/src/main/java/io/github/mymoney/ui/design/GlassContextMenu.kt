@@ -2,6 +2,7 @@ package io.github.mymoney.ui.design
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -320,61 +321,77 @@ internal fun GlassContextMenuHost(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                             )
                         }
-                        activeRequest.options.forEach { option ->
-                            val picked = option.key == activeRequest.selectedKey
-                            val itemInteraction = remember(option.key) { MutableInteractionSource() }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .abPressFeedback(itemInteraction, pressedScale = 0.985f, pressedAlpha = 0.74f)
-                                    .clickable(
-                                        interactionSource = itemInteraction,
-                                        indication = null,
-                                    ) {
-                                        haptic.select()
-                                        state.dismiss()
-                                        activeRequest.onSelect(option.key)
-                                    }
-                                    .semantics {
-                                        role = Role.Button
-                                        this.selected = picked
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = option.title,
-                                        style = AbType.body.copy(
-                                            fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                        ),
-                                        color = when {
-                                            option.destructive -> p.red
-                                            picked -> p.accent
-                                            else -> p.label
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    option.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                        InsetSelectionHost(
+                            selectedKey = activeRequest.selectedKey,
+                            horizontalInset = AbCardDensity.insetRowHorizontal,
+                            verticalInset = 2.dp,
+                            cornerRadius = AbCardDensity.insetRowCorner,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            activeRequest.options.forEach { option ->
+                                val picked = option.key == activeRequest.selectedKey
+                                val itemInteraction = remember(option.key) { MutableInteractionSource() }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .insetSelectionItem(option.key)
+                                        .abHoverHighlight(
+                                            interactionSource = itemInteraction,
+                                            enabled = !picked,
+                                            horizontalInset = AbCardDensity.insetRowHorizontal,
+                                            verticalInset = 2.dp,
+                                            cornerRadius = AbCardDensity.insetRowCorner,
+                                        )
+                                        .abPressFeedback(itemInteraction, pressedScale = 0.985f, pressedAlpha = 0.74f)
+                                        .clickable(
+                                            interactionSource = itemInteraction,
+                                            indication = null,
+                                        ) {
+                                            haptic.select()
+                                            state.dismiss()
+                                            activeRequest.onSelect(option.key)
+                                        }
+                                        .semantics {
+                                            role = Role.Button
+                                            this.selected = picked
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
-                                            text = sub,
-                                            style = AbType.caption1,
-                                            color = p.secondaryLabel,
-                                            maxLines = 2,
+                                            text = option.title,
+                                            style = AbType.body.copy(
+                                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            color = when {
+                                                option.destructive -> p.red
+                                                picked -> p.accent
+                                                else -> p.label
+                                            },
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        option.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                                            Text(
+                                                text = sub,
+                                                style = AbType.caption1,
+                                                color = p.secondaryLabel,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
-                                }
-                                if (picked) {
-                                    Icon(
-                                        imageVector = AbIcons.Check,
-                                        contentDescription = "已选",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = p.accent,
-                                    )
+                                    if (picked) {
+                                        Icon(
+                                            imageVector = AbIcons.Check,
+                                            contentDescription = "已选",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = p.accent,
+                                        )
+                                    }
                                 }
                             }
                         }

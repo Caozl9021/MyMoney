@@ -2,7 +2,6 @@ package io.github.mymoney.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -346,32 +345,45 @@ fun AssetsScreen(onBack: () -> Unit, isTab: Boolean = false, onSubpageVisibility
                                 onClick = { startNewAccountWizard() },
                             )
                         } else {
-                            DragReorderColumn(
-                                items = rows,
-                                keyOf = { it.id },
-                                onReorder = { next ->
-                                    runCatching {
-                                        AssetStore.reorderActive(next.map { it.id })
-                                    }.onFailure { error = it.message ?: "排序失败，请重试" }
-                                },
-                            ) { row, _, _ ->
-                                AssetAccountRow(
-                                    account = row,
-                                    balance = AssetMath.balance(row.id, entries),
-                                    hidden = hidden,
-                                    dividerAbove = false,
-                                    selected = highlightedId == row.id,
-                                    onClick = {
-                                        if (isDualPane) {
-                                            billId = null
-                                            billPreview = null
-                                            previews.clear()
-                                            routePath = listOf(AssetRoute(selected = row.id))
-                                        } else {
-                                            navigateAsset(AssetRoute(selected = row.id))
-                                        }
+                            var draggingRowId by remember { mutableStateOf<String?>(null) }
+                            val groupSelectedId = highlightedId?.takeIf { id -> rows.any { it.id == id } }
+                            InsetSelectionHost(
+                                selectedKey = groupSelectedId,
+                                suppressed = draggingRowId != null,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = AbCardDensity.insetGroupVerticalPad),
+                            ) {
+                                DragReorderColumn(
+                                    items = rows,
+                                    keyOf = { it.id },
+                                    onReorder = { next ->
+                                        runCatching {
+                                            AssetStore.reorderActive(next.map { it.id })
+                                        }.onFailure { error = it.message ?: "排序失败，请重试" }
                                     },
-                                )
+                                ) { row, _, dragging ->
+                                    LaunchedEffect(dragging) {
+                                        if (dragging) draggingRowId = row.id
+                                        else if (draggingRowId == row.id) draggingRowId = null
+                                    }
+                                    AssetAccountRow(
+                                        account = row,
+                                        balance = AssetMath.balance(row.id, entries),
+                                        hidden = hidden,
+                                        dividerAbove = false,
+                                        selected = highlightedId == row.id,
+                                        selectionKey = row.id,
+                                        onClick = {
+                                            if (isDualPane) {
+                                                billId = null
+                                                billPreview = null
+                                                previews.clear()
+                                                routePath = listOf(AssetRoute(selected = row.id))
+                                            } else {
+                                                navigateAsset(AssetRoute(selected = row.id))
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -831,7 +843,7 @@ private fun LazyListScope.assetAuditTableItems(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.s),
+                    .padding(horizontal = AbSpacing.l, vertical = AbSpacing.s),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
             ) {
@@ -841,7 +853,7 @@ private fun LazyListScope.assetAuditTableItems(
                 Text("变动金额", style = AbType.caption1, color = p.secondaryLabel, textAlign = TextAlign.End, modifier = Modifier.weight(0.95f))
                 Text("结后余额", style = AbType.caption1, color = p.secondaryLabel, textAlign = TextAlign.End, modifier = Modifier.weight(1.0f))
             }
-            InsetDivider(inset = AbCardDensity.content)
+            InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l)
         }
     }
     itemsIndexed(rows, key = { _, row -> "audit-${row.id}" }, contentType = { _, _ -> "asset-audit-row" }) { idx, row ->
@@ -882,7 +894,11 @@ private fun LazyListScope.assetAuditTableItems(
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(p.cardBg),
+                .background(p.cardBg)
+                .padding(
+                    top = if (idx == 0) AbCardDensity.insetGroupVerticalPad else 0.dp,
+                    bottom = if (last) AbCardDensity.insetGroupVerticalPad else 0.dp,
+                ),
         ) {
             Row(
                 Modifier
@@ -906,12 +922,18 @@ private fun LazyListScope.assetAuditTableItems(
                     .then(
                         if (rowAction != null) {
                             Modifier
-                                .abHoverHighlight(interaction, shape = RoundedCornerShape(AbRadius.chip))
+                                .abHoverHighlight(
+                                    interaction,
+                                    enabled = true,
+                                    horizontalInset = AbCardDensity.insetRowHorizontal,
+                                    verticalInset = AbCardDensity.insetRowVertical,
+                                    cornerRadius = AbCardDensity.insetRowCorner,
+                                )
                                 .abPressFeedback(interaction, pressedScale = 0.992f)
                                 .clickable(interactionSource = interaction, indication = null, onClick = rowAction)
                         } else Modifier,
                     )
-                    .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.s),
+                    .padding(horizontal = AbSpacing.l, vertical = AbSpacing.s),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
             ) {
@@ -975,7 +997,7 @@ private fun LazyListScope.assetAuditTableItems(
                     modifier = Modifier.weight(1.0f),
                 )
             }
-            if (!last) InsetDivider(inset = AbCardDensity.content)
+            if (!last) InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l)
         }
     }
 }
@@ -1072,17 +1094,11 @@ private fun AssetAccountRow(
     hidden: Boolean,
     dividerAbove: Boolean,
     selected: Boolean = false,
+    selectionKey: Any? = null,
     onClick: () -> Unit,
 ) {
     val p = LocalAbPalette.current
-    val isDark = p.pageBg.luminance() < 0.1f
-    val reduceMotion = LocalReduceMotion.current
-    val rowBg by animateColorAsState(
-        targetValue = if (selected) p.accent.copy(alpha = if (isDark) 0.22f else 0.12f) else Color.Transparent,
-        animationSpec = tween(if (reduceMotion) 90 else AbMotion.selection, easing = AbEasing.EaseOut),
-        label = "asset-row-selected",
-    )
-    BoxWithConstraints(Modifier.fillMaxWidth().insetSelectedRowBackground(rowBg)) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Reserve readable space for the account name; grow vertically for long balances.
         val amountMaxWidth = maxWidth * 0.45f
         val subtitleText = buildList {
@@ -1113,6 +1129,8 @@ private fun AssetAccountRow(
                 }
             },
             dividerAbove = dividerAbove,
+            selected = selected,
+            selectionKey = selectionKey,
             onClick = onClick,
         )
     }
