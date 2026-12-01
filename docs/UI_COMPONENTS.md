@@ -150,3 +150,16 @@
 | 滚轮时间与窗内浮卡 | `LiquidWheelTimePicker` 双列惯性滚轮 + `AppDialog` 动态高度适配 + `LocalDialogDismiss` 对称退场；`AssetBalanceSheet` 迁入窗内 `GlassBottomSheetBox`；`ConfirmSheet` ↔ `ConfirmResultSheet` 原生变形 | `LedgerDateTimeDialog.kt` / `AppDialog.kt` / `AssetsScreen.kt` / `ConfirmSheet.kt` |
 
 - **验证与验收**：`scripts/check-ui-components.sh` 通过；`:app:testDebugUnitTest :billkit:testDebugUnitTest --offline` 共 **836 项**全绿（`:app` 107 文件 808 项 + `:billkit` 4 文件 28 项）；签名 Release `1.11.1/164`（SHA-256 `7d5204d9…49b9`）安装小米 14 后获用户验收通过。
+
+## 2026-11-26 ~ 2026-12-01 平板适配、图标资产扩展、全局内缩灰色选中与首页汇总卡定稿（`1.12.0/168`，用户验收通过）
+
+| 组件 / 规范项 | 当前约束与实现 | 位置 |
+| --- | --- | --- |
+| 图标与色板拆分 | 分类图标库扩展至 **99 个 Lucide 线性矢量（8 组）**；独立拆分 **37 个金融/资产专项图标（4 组）**避免混入消费图标；提供 16 种调色板与 40+ 账户模板 | `CategoryIcons.kt` / `AccountLogos.kt` / `AccountPresets.kt` / `Tokens.kt` |
+| 安全删户验证 | 账户详情「更多」开放全部账户「删除账户」，需通过 **4 位随机数字验证码**弹窗二次确认，删户保留历史账单并解除绑定 | `AssetsScreen.kt` / `AssetStore.kt` |
+| 平板响应式与玻璃侧栏 | 定义宽屏断点与 5 栏导航；`LiquidGlassSidebar` 支持侧栏 ↔ 顶部悬浮胶囊平滑切换并按未形变布局原点反向补偿采样避免残影；`DrivenDualCardRow` 用 `SubcomposeLayout` 保证严格等高（严禁 `IntrinsicSize.Max` 包裹 `Segmented`） | `WindowLayout.kt` / `LiquidGlassSidebar.kt` / `Components.kt` |
+| `Segmented` 底色注入 | `InsetGroup`（非弹窗）注入 `LocalSurfaceColor`，使折射活跃帧垫底与所在白色卡片一致，消除浅色模式瞬态灰闪 | `Tokens.kt` / `Components.kt` |
+| 全局内缩灰色选中与可打断滑移 | 统一中性灰 `AbPalette.selectedRowBg`（`tabIndicator`）、`AbCardDensity` 内缩边距、`16.dp`/`12.dp`/`10.dp` 同心圆角与 `InsetDivider` 邻线淡出；`InsetSelectionHost` + `AbEasing.SmoothFade` 采用 `collectLatest` 可打断弹簧（`spring(0.90f, 520f)`）驱动选中底色顺滑跟随 | `Tokens.kt` / `LiquidMotion.kt` / `Components.kt` / `AppDialog.kt` / `GlassContextMenu.kt` |
+| 首页汇总卡细节 | `SummaryPeriodDots` 整排 `6.dp` 等距且全槽位参与缩放渐变；存在待报销条目时底部留白收为 `0.dp` 保持上下对称 `15.dp`；退款汇总收口为金额右侧青色紧凑胶囊 | `SummaryCard.kt` / `HomeScreen.kt` |
+
+- **验证与发布**：`scripts/check-ui-components.sh` 通过；`:app:testDebugUnitTest`（113 文件 **841 项**）+ `:billkit:testDebugUnitTest`（4 文件 **28 项**）共 **869 项**全部通过；已正式发布 `v1.12.0`（`1.12.0/168`）。

@@ -1,16 +1,16 @@
 # 文档索引
 
-<!-- ui-solid-white-20261119 -->
-> **工作区最新进度（2026-11-19）**：App **1.11.0/163**（实时增量同步 `add-realtime-incremental-sync` ＋ 全站**纯色实底 + 白色 Lucide 标志**圆形图标徽章改版）已保数据安装小米 14 并均获用户**验收通过**（JVM 1,205 项全绿，Android 15 浅/深色逐页截图核对通过；工作区未提交/未发布 `dist/`）。正式发布指针仍为 **1.10.3/162**。详见 [UI_COMPONENTS](UI_COMPONENTS.md)、[CHANGELOG](../CHANGELOG.md)、[ACCEPTANCE](ACCEPTANCE.md)、[PROGRESS](PROGRESS.md)。
-<!-- /ui-solid-white-20261119 -->
+<!-- release-168-20261201 -->
+> **当前最新正式版 `1.12.0 / 168`**（2026-12-01 用户验收通过并已发布 [GitHub Release `v1.12.0`](https://github.com/Caozl9021/MyMoney/releases/tag/v1.12.0)；`dist/latest-app.json` → `168`，`status = "accepted"`）。汇集分类与资产账户主流升级（`e5e12aa`，Room 14 / Backup FORMAT 13）、平板双栏工作台与手机↔平板共享同一本账双向自动同步（`4239724`）、全局选项内缩灰色选中与可打断滑移动效及首页汇总卡细节优化（`499bcd0`）。详见 [CHANGELOG](../CHANGELOG.md)、[ACCEPTANCE](ACCEPTANCE.md)、[PROGRESS](PROGRESS.md) 与 [UI_COMPONENTS](UI_COMPONENTS.md)。
+<!-- /release-168-20261201 -->
+
+<!-- release-167-20261126 -->
+> **前一正式版 `1.11.4 / 167`**（2026-11-26 GitHub Release `v1.11.4`）：3D 预测性返回全向退场、统计页周↔月柱环变形/构成占比圆环双模式、桌面小组件体系及分类与资产图标扩展基线。
+<!-- /release-167-20261126 -->
 
 <!-- release-162-20261114 -->
-> **当前已发布版本 1.10.3/162**（2026-11-14 用户验收通过并已发 GitHub Release `v1.10.3`；`dist/latest-app.json` → 162，`status=accepted`）。包内汇总 2026-11-11 已验收的首页/账单详情/统计/明细页样式重构（`refine-home-and-bill-row-density`）与 2026-11-12 已验收的资产 Tab 布局精简（`refine-asset-tab-layout`）；数据层 Room 13 / JSON 12。详见[ACCEPTANCE](ACCEPTANCE.md)、[PROGRESS](PROGRESS.md)、[资产说明](ASSET_MANAGEMENT.md)。
+> **历史版本 `1.10.3 / 162`**（2026-11-14 GitHub Release `v1.10.3`）：首页/账单详情/统计/明细页样式重构与资产 Tab 布局精简（Room 13 / JSON 12）。家庭服务早期连接协议已演化为当前 `server-rs` 个人云备份与共享账本同步；淘宝被动抓取已判定不可行，详见 [实时验证交接](SHANGOU_LIVE_VALIDATION_HANDOFF.md)。
 <!-- /release-162-20261114 -->
-
-<!-- release-161-20261111 -->
-> **前一发布线 1.10.2/161**（2026-11-11 GitHub Release `v1.10.2`）：资产添加向导及相关交互于 2026-11-11 获用户验收通过；报销等同批能力未另出单独验收原话。家庭服务 `cloud-backup-161`（format 8–12）。更早整版验收为 1.10.0/158。淘宝被动抓取已判定不可行，详见[实时验证交接](SHANGOU_LIVE_VALIDATION_HANDOFF.md)。
-<!-- /release-161-20261111 -->
 
 
 > 历史用户结论（2026-11-07）：**1.9.0/157 AA历史备份与恢复改进验收通过**——用户明确“改过代码了，验收通过”，并自测小米14两千多笔通过。当前源码 versionCode=157/versionName=1.9.0，`dist/latest-app.json` status=accepted。范围仅本轮历史备份浏览/按需下载/进度/缓存复用/取消与列表解耦的 AA 改动；不扩为 Z 管理台/扫码全部、Y 历史未验收项或云备份全范围。以下 154/155 段落按历史快照阅读。
