@@ -163,7 +163,18 @@ object AbCardDensity {
     val settingsIcon = 36.dp
     val leadingInset = AbSpacing.l + settingsIcon + AbSpacing.m
     val headerVertical = 8.dp
+    val insetGroupVerticalPad = 5.dp
+    val insetRowHorizontal = 8.dp
+    val insetRowVertical = 3.dp
+    val insetRowCorner = 16.dp
+    val insetModalVerticalPad = 4.dp
+    val insetModalHorizontal = 6.dp
+    val insetModalVertical = 2.dp
+    val insetModalCorner = 10.dp
 }
+
+/** 卡片/列表/菜单内选项选中态的中性灰柔底，与侧栏及底栏指示器同色阶。 */
+val AbPalette.selectedRowBg: Color get() = tabIndicator
 
 object AbRadius {
     val chip = 12.dp

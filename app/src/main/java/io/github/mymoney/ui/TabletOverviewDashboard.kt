@@ -104,6 +104,7 @@ import io.github.mymoney.ui.design.abPressFeedback
 import io.github.mymoney.ui.design.abSecondaryClick
 import io.github.mymoney.ui.design.formatAmount
 import io.github.mymoney.ui.design.rememberAbHaptic
+import io.github.mymoney.ui.design.selectedRowBg
 import io.github.mymoney.ui.design.swatchFor
 import io.github.mymoney.ui.design.tabular
 import java.time.Instant
@@ -559,7 +560,7 @@ internal fun TabletOverviewDashboard(
                                         val tint = swatchFor(catName, idx)
                                         val tileInteraction = remember(bill.id) { MutableInteractionSource() }
                                         val boundsHolder = remember(bill.id) { arrayOfNulls<Rect>(1) }
-                                        val tileShape = RoundedCornerShape(AbRadius.row)
+                                        val tileShape = RoundedCornerShape(AbRadius.chip)
                                         val dateStr = Instant.ofEpochMilli(bill.timeMillis).atZone(clock.zone).toLocalDate()
                                             .format(DateTimeFormatter.ofPattern("MM/dd", Locale.CHINA))
                                         val titleText = bill.merchant?.takeIf { it.isNotBlank() }
@@ -681,7 +682,7 @@ internal fun TabletOverviewDashboard(
                     dailySnapshot.days.forEach { day ->
                         item(key = "overview-day-${day.date}") {
                             InsetGroup {
-                                Column(Modifier.fillMaxWidth().padding(bottom = AbSpacing.xs)) {
+                                Column(Modifier.fillMaxWidth().padding(bottom = AbCardDensity.insetGroupVerticalPad)) {
                                     val dayLabel = day.date.format(DateTimeFormatter.ofPattern("MM/dd")) +
                                         if (day.date.year != clock.date.year) " · ${day.date.year}" else ""
                                     Row(
@@ -702,14 +703,14 @@ internal fun TabletOverviewDashboard(
                                             color = if (hidden) p.secondaryLabel else p.expense,
                                         )
                                     }
-                                    InsetDivider(inset = AbCardDensity.content)
-                                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                    InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l)
+                                    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = AbCardDensity.insetGroupVerticalPad)) {
                                         val columns = if (maxWidth >= 680.dp) 2 else 1
                                         if (columns == 2) {
                                             val billRows = remember(day.bills) { day.bills.chunked(2) }
                                             Column(Modifier.fillMaxWidth()) {
                                                 billRows.forEachIndexed { rowIdx, pair ->
-                                                    if (rowIdx > 0) InsetDivider(inset = AbCardDensity.content)
+                                                    if (rowIdx > 0) InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l)
                                                     Row(
                                                         Modifier.fillMaxWidth(),
                                                         horizontalArrangement = Arrangement.spacedBy(AbSpacing.l),
@@ -734,7 +735,7 @@ internal fun TabletOverviewDashboard(
                                         } else {
                                             Column(Modifier.fillMaxWidth()) {
                                                 day.bills.forEachIndexed { idx, bill ->
-                                                    if (idx > 0) InsetDivider(inset = AbCardDensity.content)
+                                                    if (idx > 0) InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l)
                                                     OverviewStreamBillRow(
                                                         bill = bill,
                                                         hidden = hidden,
@@ -1080,7 +1081,6 @@ private fun OverviewStreamBillRow(
 ) {
     val boundsHolder = remember(bill.id) { arrayOfNulls<Rect>(1) }
     val rowInteraction = remember(bill.id) { MutableInteractionSource() }
-    val rowShape = RoundedCornerShape(AbRadius.row)
     Box(
         Modifier
             .fillMaxWidth()
@@ -1090,7 +1090,12 @@ private fun OverviewStreamBillRow(
             bill = bill,
             hideAmount = hidden,
             modifier = Modifier
-                .abHoverHighlight(rowInteraction, shape = rowShape)
+                .abHoverHighlight(
+                    interactionSource = rowInteraction,
+                    horizontalInset = AbCardDensity.insetRowHorizontal,
+                    verticalInset = AbCardDensity.insetRowVertical,
+                    cornerRadius = AbCardDensity.insetRowCorner,
+                )
                 .abPressFeedback(rowInteraction, pressedScale = 0.99f, pressedAlpha = 0.78f)
                 .abSecondaryClick(key = bill.id) { localOffset ->
                     val b = boundsHolder[0]
@@ -1169,13 +1174,12 @@ private fun OverviewKpiCard(
     footer: @Composable () -> Unit,
 ) {
     val p = LocalAbPalette.current
-    val isDark = p.pageBg.luminance() < 0.1f
     val reduceMotion = LocalReduceMotion.current
     val shape = RoundedCornerShape(AbRadius.group)
     val interaction = remember(onClick != null) { MutableInteractionSource() }
     val selectedTint by animateColorAsState(
-        targetValue = if (selected) p.accent.copy(alpha = if (isDark) 0.16f else 0.08f) else Color.Transparent,
-        animationSpec = tween(if (reduceMotion) 90 else AbMotion.selection, easing = AbEasing.EaseOut),
+        targetValue = if (selected) p.selectedRowBg else Color.Transparent,
+        animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
         label = "kpi-card-tint",
     )
 
@@ -1205,8 +1209,8 @@ private fun OverviewKpiCard(
             ) {
                 Text(
                     text = title,
-                    style = AbType.caption1.copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
-                    color = if (selected) p.accent else p.secondaryLabel,
+                    style = AbType.caption1.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (selected) p.label else p.secondaryLabel,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -1306,7 +1310,7 @@ private fun OverviewRankRow(
     val colorKey = item.parentCategory ?: item.name
     val swatch = swatchFor(colorKey, index)
     val interaction = remember(item.name, item.parentCategory) { MutableInteractionSource() }
-    val shape = RoundedCornerShape(AbRadius.row)
+    val shape = RoundedCornerShape(AbRadius.chip)
     val animatedRatio by animateFloatAsState(
         targetValue = item.ratio.toFloat().coerceIn(0f, 1f),
         animationSpec = tween(if (reduceMotion) 100 else 280, easing = AbEasing.EaseOut),

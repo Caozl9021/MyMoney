@@ -62,6 +62,7 @@ import io.github.mymoney.data.CaptureMode
 import io.github.mymoney.data.BillEntity
 import io.github.mymoney.data.RecognitionStore
 import io.github.mymoney.data.RecognitionStatus
+import io.github.mymoney.ui.design.AbCardDensity
 import io.github.mymoney.ui.design.AbEasing
 import io.github.mymoney.ui.design.AbIcons
 import io.github.mymoney.ui.design.AbSize
@@ -426,13 +427,20 @@ fun HomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            homeCardItem(key = "summary") {
-                MonthlySummaryCard(clock, homePeriod, periodBack, maxBack = maxPeriodBack) {
-                    val limit = maxPeriodBack
-                    val next = it.coerceAtLeast(0).let { v -> if (limit != null) minOf(v, limit) else v }
-                    if (next != periodBack) {
-                        pendingDailyDir = if (next > periodBack) -1 else 1
-                        periodBack = next
+            item(key = "summary") {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AbSpacing.page)
+                        .padding(bottom = if (pendingReimburse.count > 0) 0.dp else AbCardDensity.gap),
+                ) {
+                    MonthlySummaryCard(clock, homePeriod, periodBack, maxBack = maxPeriodBack) {
+                        val limit = maxPeriodBack
+                        val next = it.coerceAtLeast(0).let { v -> if (limit != null) minOf(v, limit) else v }
+                        if (next != periodBack) {
+                            pendingDailyDir = if (next > periodBack) -1 else 1
+                            periodBack = next
+                        }
                     }
                 }
             }

@@ -48,6 +48,8 @@ internal object AbEasing {
     val EaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
     val EaseInOut = CubicBezierEasing(0.77f, 0f, 0.175f, 1f)
     val EaseDrawer = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+    /** 选中底色与分割线淡入淡出专用：首帧即响应，无起步死区且收尾柔和。 */
+    val SmoothFade = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
 }
 
 /**

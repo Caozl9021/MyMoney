@@ -3,6 +3,7 @@ package io.github.mymoney.ui.design
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -553,20 +554,39 @@ internal fun AppChoiceDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalAbPalette.current
+    val reduceMotion = LocalReduceMotion.current
     AppDialog(title, onDismiss = onDismiss) {
         InsetGroup {
-            options.forEachIndexed { index, option ->
-                ListRow(
-                    title = option.title,
-                    subtitle = option.subtitle,
-                    dividerAbove = index > 0,
-                    trailing = {
-                        if (option.key == selectedKey) {
-                            Icon(AbIcons.Check, contentDescription = "已选", modifier = Modifier.size(16.dp), tint = palette.accent)
-                        }
-                    },
-                    onClick = { onChoose(option.key) },
-                )
+            InsetSelectionHost(
+                selectedKey = selectedKey,
+                horizontalInset = AbCardDensity.insetModalHorizontal,
+                verticalInset = AbCardDensity.insetModalVertical,
+                cornerRadius = AbCardDensity.insetModalCorner,
+                modifier = Modifier.fillMaxWidth().padding(vertical = AbCardDensity.insetModalVerticalPad),
+            ) {
+                options.forEachIndexed { index, option ->
+                    val isSelected = option.key == selectedKey
+                    val prevSelected = options.getOrNull(index - 1)?.key == selectedKey
+                    val dividerAlpha by animateFloatAsState(
+                        targetValue = if (isSelected || prevSelected) 0f else 1f,
+                        animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+                        label = "choice-divider-alpha",
+                    )
+                    ListRow(
+                        title = option.title,
+                        subtitle = option.subtitle,
+                        dividerAbove = index > 0,
+                        dividerAlpha = dividerAlpha,
+                        selected = isSelected,
+                        selectionKey = option.key,
+                        trailing = {
+                            if (isSelected) {
+                                Icon(AbIcons.Check, contentDescription = "已选", modifier = Modifier.size(16.dp), tint = palette.accent)
+                            }
+                        },
+                        onClick = { onChoose(option.key) },
+                    )
+                }
             }
         }
         val animatedDismiss = LocalDialogDismiss.current

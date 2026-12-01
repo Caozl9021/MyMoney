@@ -2,6 +2,7 @@ package io.github.mymoney.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -114,6 +115,7 @@ import io.github.mymoney.ui.design.billRowTitle
 import io.github.mymoney.ui.design.formatAmount
 import io.github.mymoney.ui.design.insetSelectedRowBackground
 import io.github.mymoney.ui.design.rememberAbHaptic
+import io.github.mymoney.ui.design.selectedRowBg
 import io.github.mymoney.ui.design.tabular
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -756,7 +758,7 @@ internal fun TabletBillsWorkbench(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.s),
+                            .padding(horizontal = AbSpacing.l, vertical = AbSpacing.s),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
                     ) {
@@ -813,7 +815,7 @@ internal fun TabletBillsWorkbench(
                         )
                     }
                 }
-                InsetDivider(inset = 0.dp)
+                InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l)
             }
         }
 
@@ -829,9 +831,15 @@ internal fun TabletBillsWorkbench(
             val actionBoundsHolder = remember(bill.id) { arrayOfNulls<Rect>(1) }
             val interaction = remember(bill.id) { MutableInteractionSource() }
             val selectedRowBg by animateColorAsState(
-                if (isRowSelected) p.accent.copy(alpha = if (isDark) 0.20f else 0.11f) else Color.Transparent,
-                tween(if (reduceMotion) 90 else AbMotion.selection, easing = AbEasing.EaseOut),
+                if (isRowSelected) p.selectedRowBg else Color.Transparent,
+                tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
                 label = "bill-table-row-bg",
+            )
+            val hideDividerBelow = isRowSelected || itemsList.getOrNull(idx + 1)?.id == selectedId
+            val dividerAlpha by animateFloatAsState(
+                targetValue = if (hideDividerBelow) 0f else 1f,
+                animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+                label = "bill-table-divider-alpha",
             )
             val accName = remember(bill.accountId, bill.account, accountsById) {
                 bill.accountId?.let { accountsById[it]?.name }?.takeIf { it.isNotBlank() }
@@ -859,7 +867,11 @@ internal fun TabletBillsWorkbench(
                 Modifier
                     .fillMaxWidth()
                     .clip(rowCorner)
-                    .background(p.cardBg),
+                    .background(p.cardBg)
+                    .padding(
+                        top = if (idx == 0) AbCardDensity.insetGroupVerticalPad else 0.dp,
+                        bottom = if (last) AbCardDensity.insetGroupVerticalPad else 0.dp,
+                    ),
             ) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val wideCols = maxWidth >= 680.dp
@@ -868,7 +880,13 @@ internal fun TabletBillsWorkbench(
                             .fillMaxWidth()
                             .insetSelectedRowBackground(selectedRowBg)
                             .onGloballyPositioned { boundsHolder[0] = it.boundsInRoot() }
-                            .abHoverHighlight(interaction, shape = RoundedCornerShape(14.dp), enabled = !isRowSelected)
+                            .abHoverHighlight(
+                                interactionSource = interaction,
+                                enabled = !isRowSelected,
+                                horizontalInset = AbCardDensity.insetRowHorizontal,
+                                verticalInset = AbCardDensity.insetRowVertical,
+                                cornerRadius = AbCardDensity.insetRowCorner,
+                            )
                             .abPressFeedback(interaction, pressedScale = 0.994f)
                             .abSecondaryClick(key = bill.id) { localOffset ->
                                 val b = boundsHolder[0]
@@ -897,7 +915,7 @@ internal fun TabletBillsWorkbench(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .padding(horizontal = AbCardDensity.content, vertical = AbSpacing.s),
+                                .padding(horizontal = AbSpacing.l, vertical = AbSpacing.s),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
                         ) {
@@ -1023,7 +1041,7 @@ internal fun TabletBillsWorkbench(
                         }
                     }
                 }
-                if (!last) InsetDivider(inset = AbCardDensity.content)
+                if (!last) InsetDivider(inset = AbSpacing.l, endInset = AbSpacing.l, alpha = dividerAlpha)
             }
         }
     }

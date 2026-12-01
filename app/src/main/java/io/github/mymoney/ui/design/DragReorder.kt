@@ -70,7 +70,7 @@ fun <T> DragReorderColumn(
         return measuredHeights[keyOf(item)]?.toFloat() ?: fallbackPx
     }
 
-    val dragCorner = 14.dp
+    val dragCorner = AbCardDensity.insetRowCorner
 
     Column(modifier.fillMaxWidth()) {
         localItems.forEachIndexed { index, item ->

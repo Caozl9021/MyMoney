@@ -1,11 +1,16 @@
 package io.github.mymoney.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,6 +60,7 @@ import io.github.mymoney.ui.design.CategoryBadge
 import io.github.mymoney.ui.design.DrivenDualCardRow
 import io.github.mymoney.ui.design.InsetDivider
 import io.github.mymoney.ui.design.InsetGroup
+import io.github.mymoney.ui.design.InsetSelectionHost
 import io.github.mymoney.ui.design.ListRow
 import io.github.mymoney.ui.design.LocalAbPalette
 import io.github.mymoney.ui.design.LocalReduceMotion
@@ -62,7 +68,9 @@ import io.github.mymoney.ui.design.PeriodNavArrowButton
 import io.github.mymoney.ui.design.abHoverHighlight
 import io.github.mymoney.ui.design.abPressFeedback
 import io.github.mymoney.ui.design.formatAmount
+import io.github.mymoney.ui.design.insetSelectionItem
 import io.github.mymoney.ui.design.rememberAbHaptic
+import io.github.mymoney.ui.design.selectedRowBg
 import io.github.mymoney.ui.design.swatchFor
 import io.github.mymoney.ui.design.tabular
 import java.io.Serializable
@@ -309,40 +317,42 @@ internal fun TabletAnalyticsWorkbench(
                                     Text("该区间无净支出分类", style = AbType.footnote, color = p.secondaryLabel)
                                 }
                             } else {
-                                Column(
-                                    Modifier
+                                InsetSelectionHost(
+                                    selectedKey = snapshot.activeCategory,
+                                    horizontalInset = 0.dp,
+                                    verticalInset = 0.dp,
+                                    cornerRadius = AbRadius.chip,
+                                    modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
                                         .verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    snapshot.categories.forEachIndexed { idx, cat ->
-                                        val isActive = snapshot.activeCategory == cat.name
-                                        val swatch = swatchFor(cat.name, idx)
-                                        val shape = RoundedCornerShape(AbRadius.row)
-                                        val interaction = remember(cat.name) { MutableInteractionSource() }
-                                        val rowBg by animateColorAsState(
-                                            if (isActive) p.accent.copy(alpha = if (isDark) 0.20f else 0.11f) else Color.Transparent,
-                                            tween(if (reduceMotion) 100 else AbMotion.selection, easing = AbEasing.EaseOut),
-                                            label = "deep-cat-bg",
-                                        )
-                                        val barRatio by animateFloatAsState(
-                                            cat.ratio.toFloat().coerceIn(0f, 1f),
-                                            tween(if (reduceMotion) 100 else 280, easing = AbEasing.EaseOut),
-                                            label = "deep-cat-ratio",
-                                        )
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clip(shape)
-                                                .background(rowBg)
-                                                .abHoverHighlight(interaction, shape = shape, enabled = !isActive)
-                                                .abPressFeedback(interaction, pressedScale = 0.985f)
-                                                .clickable(interactionSource = interaction, indication = null) {
-                                                    haptic.select()
-                                                    onSelectCategory(cat.name)
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    Column(
+                                        Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        snapshot.categories.forEachIndexed { idx, cat ->
+                                            val isActive = snapshot.activeCategory == cat.name
+                                            val swatch = swatchFor(cat.name, idx)
+                                            val shape = RoundedCornerShape(AbRadius.chip)
+                                            val interaction = remember(cat.name) { MutableInteractionSource() }
+                                            val barRatio by animateFloatAsState(
+                                                cat.ratio.toFloat().coerceIn(0f, 1f),
+                                                tween(if (reduceMotion) 100 else 280, easing = AbEasing.EaseOut),
+                                                label = "deep-cat-ratio",
+                                            )
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .insetSelectionItem(cat.name)
+                                                    .clip(shape)
+                                                    .abHoverHighlight(interaction, shape = shape, enabled = !isActive)
+                                                    .abPressFeedback(interaction, pressedScale = 0.985f)
+                                                    .clickable(interactionSource = interaction, indication = null) {
+                                                        haptic.select()
+                                                        onSelectCategory(cat.name)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
                                         ) {
@@ -391,6 +401,7 @@ internal fun TabletAnalyticsWorkbench(
                                             }
                                         }
                                     }
+                                    }
                                 }
                             }
                         }
@@ -398,11 +409,19 @@ internal fun TabletAnalyticsWorkbench(
                 },
                 right = {
                     InsetGroup(Modifier.fillMaxWidth().heightIn(min = 320.dp)) {
+                        AnimatedContent(
+                            targetState = Triple(snapshot.activeCategory, snapshot.subCategories, snapshot.categoryTrend),
+                            contentKey = { it.first },
+                            transitionSpec = {
+                                fadeIn(tween(if (reduceMotion) 90 else 180, easing = AbEasing.SmoothFade)) togetherWith
+                                    fadeOut(tween(if (reduceMotion) 70 else 120, easing = AbEasing.SmoothFade))
+                            },
+                            label = "deep-cat-detail-crossfade",
+                        ) { (activeCat, subCategories, categoryTrend) ->
                         Column(
                             Modifier.fillMaxWidth().padding(AbCardDensity.content),
                             verticalArrangement = Arrangement.spacedBy(AbSpacing.m),
                         ) {
-                            val activeCat = snapshot.activeCategory
                             val activeSwatch = activeCat?.let { swatchFor(it, 0) } ?: p.accent
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -438,12 +457,12 @@ internal fun TabletAnalyticsWorkbench(
                             val subCategoryCol: @Composable (Modifier) -> Unit = { colMod ->
                                 Column(colMod, verticalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
                                     Text("二级分类占比", style = AbType.caption1.copy(fontWeight = FontWeight.Medium), color = p.secondaryLabel)
-                                    if (snapshot.subCategories.isEmpty()) {
+                                    if (subCategories.isEmpty()) {
                                         Text("该分类暂无二级子分类数据", style = AbType.footnote, color = p.secondaryLabel)
                                     } else {
-                                        snapshot.subCategories.forEach { sub ->
+                                        subCategories.forEach { sub ->
                                             val interaction = remember(activeCat, sub.name) { MutableInteractionSource() }
-                                            val shape = RoundedCornerShape(AbRadius.row)
+                                            val shape = RoundedCornerShape(AbRadius.chip)
                                             val subRatio by animateFloatAsState(
                                                 sub.ratioInCategory.toFloat().coerceIn(0f, 1f),
                                                 tween(if (reduceMotion) 100 else 260, easing = AbEasing.EaseOut),
@@ -469,7 +488,7 @@ internal fun TabletAnalyticsWorkbench(
                                                             )
                                                         }
                                                     }
-                                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
                                                 Row(
@@ -504,10 +523,10 @@ internal fun TabletAnalyticsWorkbench(
                             val categoryTrendCol: @Composable (Modifier) -> Unit = { colMod ->
                                 Column(colMod, verticalArrangement = Arrangement.spacedBy(AbSpacing.s)) {
                                     Text("近 6 个周期走势", style = AbType.caption1.copy(fontWeight = FontWeight.Medium), color = p.secondaryLabel)
-                                    val maxTrend = (snapshot.categoryTrend.maxOfOrNull { it.cents } ?: 0L).coerceAtLeast(1L)
-                                    snapshot.categoryTrend.forEach { pt ->
+                                    val maxTrend = (categoryTrend.maxOfOrNull { it.cents } ?: 0L).coerceAtLeast(1L)
+                                    categoryTrend.forEach { pt ->
                                         val interaction = remember(pt.period.month, activeCat) { MutableInteractionSource() }
-                                        val shape = RoundedCornerShape(AbRadius.row)
+                                        val shape = RoundedCornerShape(AbRadius.chip)
                                         val ratio by animateFloatAsState(
                                             (pt.cents.toDouble() / maxTrend.toDouble()).toFloat().coerceIn(0f, 1f),
                                             tween(if (reduceMotion) 100 else 280, easing = AbEasing.EaseOut),
@@ -524,7 +543,7 @@ internal fun TabletAnalyticsWorkbench(
                                                     haptic.select()
                                                     onSelectPeriod(pt.period)
                                                 }
-                                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             Row(
@@ -571,6 +590,7 @@ internal fun TabletAnalyticsWorkbench(
                                     categoryTrendCol(Modifier.fillMaxWidth())
                                 }
                             }
+                        }
                         }
                     }
                 },
@@ -661,7 +681,8 @@ internal fun TabletAnalyticsWorkbench(
                                 snapshot.merchants.forEachIndexed { idx, m ->
                                     val swatch = swatchFor(m.topCategory, idx)
                                     val interaction = remember(m.name) { MutableInteractionSource() }
-                                    val shape = RoundedCornerShape(AbRadius.row)
+                                    val hovered by interaction.collectIsHoveredAsState()
+                                    val shape = RoundedCornerShape(AbRadius.chip)
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
@@ -679,7 +700,7 @@ internal fun TabletAnalyticsWorkbench(
                                                     ),
                                                 )
                                             }
-                                            .padding(horizontal = 6.dp, vertical = 7.dp),
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
                                     ) {
@@ -714,7 +735,12 @@ internal fun TabletAnalyticsWorkbench(
                                         }
                                     }
                                     if (idx < snapshot.merchants.lastIndex) {
-                                        InsetDivider(inset = 18.dp)
+                                        val divAlpha by animateFloatAsState(
+                                            targetValue = if (hovered) 0f else 1f,
+                                            animationSpec = tween(if (reduceMotion) 60 else 120, easing = AbEasing.EaseOut),
+                                            label = "merchant-div-alpha",
+                                        )
+                                        InsetDivider(inset = 18.dp, alpha = divAlpha)
                                     }
                                 }
                             }
@@ -735,7 +761,7 @@ internal fun TabletAnalyticsWorkbench(
 
                         // Table Header
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -747,37 +773,44 @@ internal fun TabletAnalyticsWorkbench(
                             Text("日均", style = AbType.caption1, color = p.secondaryLabel, textAlign = TextAlign.End, modifier = Modifier.weight(0.95f))
                             Text("笔数", style = AbType.caption1, color = p.secondaryLabel, textAlign = TextAlign.End, modifier = Modifier.weight(0.6f))
                         }
-                        InsetDivider(inset = 0.dp)
+                        InsetDivider(inset = 8.dp, endInset = 8.dp)
 
-                        Column {
+                        InsetSelectionHost(
+                            selectedKey = activePeriod.month,
+                            horizontalInset = 0.dp,
+                            verticalInset = 0.dp,
+                            cornerRadius = AbRadius.chip,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             snapshot.periodComparison.forEachIndexed { idx, row ->
                                 val isCur = row.period.month == activePeriod.month
+                                val nextIsCur = snapshot.periodComparison.getOrNull(idx + 1)?.period?.month == activePeriod.month
                                 val interaction = remember(row.label) { MutableInteractionSource() }
-                                val shape = RoundedCornerShape(AbRadius.row)
-                                val bg by animateColorAsState(
-                                    if (isCur) p.accent.copy(alpha = if (isDark) 0.16f else 0.08f) else Color.Transparent,
-                                    tween(if (reduceMotion) 100 else AbMotion.selection, easing = AbEasing.EaseOut),
-                                    label = "comp-row-bg",
+                                val shape = RoundedCornerShape(AbRadius.chip)
+                                val divAlpha by animateFloatAsState(
+                                    targetValue = if (isCur || nextIsCur) 0f else 1f,
+                                    animationSpec = tween(if (reduceMotion) 90 else 200, easing = AbEasing.SmoothFade),
+                                    label = "comp-div-alpha",
                                 )
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
+                                        .insetSelectionItem(row.period.month)
                                         .clip(shape)
-                                        .background(bg)
                                         .abHoverHighlight(interaction, shape = shape, enabled = !isCur)
                                         .abPressFeedback(interaction, pressedScale = 0.99f)
                                         .clickable(interactionSource = interaction, indication = null) {
                                             haptic.select()
                                             onSelectPeriod(row.period)
                                         }
-                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                        .padding(horizontal = 8.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
                                         row.label,
                                         style = AbType.footnote.copy(fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Medium).tabular(),
-                                        color = if (isCur) p.accent else p.label,
+                                        color = p.label,
                                         maxLines = 1,
                                         modifier = Modifier.weight(1.05f),
                                     )
@@ -831,7 +864,7 @@ internal fun TabletAnalyticsWorkbench(
                                     )
                                 }
                                 if (idx < snapshot.periodComparison.lastIndex) {
-                                    InsetDivider(inset = 6.dp)
+                                    InsetDivider(inset = 8.dp, endInset = 8.dp, alpha = divAlpha)
                                 }
                             }
                         }

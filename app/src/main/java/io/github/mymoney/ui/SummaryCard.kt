@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
@@ -334,8 +335,32 @@ internal fun MonthlySummaryCard(
                                 Modifier.fillMaxWidth().padding(horizontal = AbCardDensity.content),
                                 verticalArrangement = Arrangement.spacedBy(AbSpacing.s),
                             ) {
-                                // 主数字：整块宽度可用，金额不省略、不缩到读不出（AmountText 自身有下限）。
-                                SummaryHeroAmount(formatAmount(summary.expense), "${itemMonthName}支出", p)
+                                // 主数字：整块宽度可用，金额不省略；如有退款以紧凑胶囊贴于右侧，不另起新行撑高卡片。
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AbSpacing.s),
+                                ) {
+                                    SummaryHeroAmount(
+                                        value = formatAmount(summary.expense),
+                                        label = "${itemMonthName}支出",
+                                        p = p,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (summary.refund != 0L) {
+                                        val isDark = p.pageBg.luminance() < 0.1f
+                                        Text(
+                                            text = "退款 ${formatAmount(summary.refund)}",
+                                            style = AbType.caption1.copy(fontWeight = FontWeight.Medium).tabular(),
+                                            color = p.refund,
+                                            maxLines = 1,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(AbRadius.capsule))
+                                                .background(p.refund.copy(alpha = if (isDark) 0.22f else 0.11f))
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
                                 SummarySecondary(summary, p)
                             }
                         }
@@ -392,28 +417,69 @@ private fun SummaryPeriodDots(back: Int, maxBack: Int) {
             .clipToBounds()
             .semantics { contentDescription = "可左右滑动切换账期" },
     ) {
-        val stepPx = 11.dp.toPx()
+        val gapPx = 6.dp.toPx()
         val cy = size.height / 2f
-        val centerOffset = (visibleSlots - 1) / 2f
-        val centerX = size.width / 2f
         val minDot = (floor(animWindow).toInt() - 1).coerceAtLeast(0)
         val maxDot = (ceil(animWindow).toInt() + visibleSlots).coerceAtMost(maxBack)
         val idleW = 5.dp.toPx()
         val activeW = 12.dp.toPx()
         val idleH = 5.dp.toPx()
         val activeH = 5.5.dp.toPx()
-        for (i in minDot..maxDot) {
+
+        val countRange = maxDot - minDot + 1
+        if (countRange <= 0) return@Canvas
+        val widths = FloatArray(countRange)
+        val heights = FloatArray(countRange)
+        val fades = FloatArray(countRange)
+        val actives = FloatArray(countRange)
+        val rawCenters = FloatArray(countRange)
+
+        for (idx in 0 until countRange) {
+            val i = minDot + idx
             val slot = i - animWindow
             val edgeFade = if (visibleSlots < 3) 1f else {
-                minOf((slot + 0.35f) / 0.45f, (visibleSlots - 1 + 0.35f - slot) / 0.45f).coerceIn(0f, 1f)
+                minOf(slot + 1f, visibleSlots - slot).coerceIn(0f, 1f)
             }
-            if (edgeFade <= 0.01f) continue
             val activeFactor = (1f - abs(i - animActive)).coerceIn(0f, 1f)
             val scale = 0.55f + 0.45f * edgeFade
-            val w = (idleW + (activeW - idleW) * activeFactor) * scale
-            val h = (idleH + (activeH - idleH) * activeFactor) * scale
-            val cx = centerX + (slot - centerOffset) * stepPx
-            val color = lerp(inactiveColor, p.accent, activeFactor).let { it.copy(alpha = it.alpha * edgeFade) }
+            widths[idx] = (idleW + (activeW - idleW) * activeFactor) * scale
+            heights[idx] = (idleH + (activeH - idleH) * activeFactor) * scale
+            fades[idx] = edgeFade
+            actives[idx] = activeFactor
+            rawCenters[idx] = if (idx == 0) {
+                0f
+            } else {
+                rawCenters[idx - 1] + gapPx + (widths[idx - 1] + widths[idx]) * 0.5f
+            }
+        }
+
+        fun centerAt(pos: Float): Float {
+            val lo = floor(pos).toInt().coerceIn(minDot, maxDot) - minDot
+            val hi = ceil(pos).toInt().coerceIn(minDot, maxDot) - minDot
+            val frac = (pos - floor(pos)).coerceIn(0f, 1f)
+            return rawCenters[lo] + (rawCenters[hi] - rawCenters[lo]) * frac
+        }
+
+        fun widthAt(pos: Float): Float {
+            val lo = floor(pos).toInt().coerceIn(minDot, maxDot) - minDot
+            val hi = ceil(pos).toInt().coerceIn(minDot, maxDot) - minDot
+            val frac = (pos - floor(pos)).coerceIn(0f, 1f)
+            return widths[lo] + (widths[hi] - widths[lo]) * frac
+        }
+
+        val leftPos = animWindow.coerceIn(minDot.toFloat(), maxDot.toFloat())
+        val rightPos = (animWindow + visibleSlots - 1).coerceIn(minDot.toFloat(), maxDot.toFloat())
+        val windowMid = ((centerAt(leftPos) - widthAt(leftPos) * 0.5f) +
+            (centerAt(rightPos) + widthAt(rightPos) * 0.5f)) * 0.5f
+        val shiftX = size.width * 0.5f - windowMid
+
+        for (idx in 0 until countRange) {
+            val edgeFade = fades[idx]
+            if (edgeFade <= 0.01f) continue
+            val w = widths[idx]
+            val h = heights[idx]
+            val cx = rawCenters[idx] + shiftX
+            val color = lerp(inactiveColor, p.accent, actives[idx]).let { it.copy(alpha = it.alpha * edgeFade) }
             drawRoundRect(
                 color = color,
                 topLeft = Offset(cx - w / 2f, cy - h / 2f),
@@ -426,9 +492,9 @@ private fun SummaryPeriodDots(back: Int, maxBack: Int) {
 
 /** Keep the existing width fitting contract, with a smaller currency symbol on the same baseline. */
 @Composable
-private fun SummaryHeroAmount(value: String, label: String, p: AbPalette) {
+private fun SummaryHeroAmount(value: String, label: String, p: AbPalette, modifier: Modifier = Modifier) {
     val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = "$label $value" }) {
+    BoxWithConstraints(modifier.fillMaxWidth().semantics { contentDescription = "$label $value" }) {
         val fitted = minOf(36f, maxWidth.value / (value.length.coerceAtLeast(1) * 0.66f * fontScale)).coerceAtLeast(10f)
         val text = androidx.compose.ui.text.buildAnnotatedString {
             value.forEachIndexed { index, character ->
@@ -443,17 +509,16 @@ private fun SummaryHeroAmount(value: String, label: String, p: AbPalette) {
     }
 }
 
-/** 次级口径：收入与结余默认可读；退款非零才出现；宽屏/窄屏都按可用宽度分列。 */
+/** 次级口径：收入、结余、已记三栏单行呈现，不随退款额外撑出第二行。 */
 @Composable
 private fun SummarySecondary(summary: BillQuerySummary, p: AbPalette) {
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val cells = buildList {
-            add("收入" to formatAmount(summary.income))
-            add("结余" to (if (summary.balance < 0) "−" + formatAmount(-summary.balance) else formatAmount(summary.balance)))
-            add("已记" to "${summary.count} 笔")
-            if (summary.refund != 0L) add("退款" to formatAmount(summary.refund))
-        }
+        val cells = listOf(
+            "收入" to formatAmount(summary.income),
+            "结余" to (if (summary.balance < 0) "−" + formatAmount(-summary.balance) else formatAmount(summary.balance)),
+            "已记" to "${summary.count} 笔",
+        )
         val gap = AbCardDensity.gap
         val minimumCell = 96.dp * fontScale.coerceAtLeast(1f)
         val columns = when {
@@ -467,10 +532,10 @@ private fun SummarySecondary(summary: BillQuerySummary, p: AbPalette) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     row.forEach { (label, value) ->
                         Column(Modifier.width(cellWidth), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(label, style = AbType.caption1, color = when (label) { "收入" -> p.income; "退款" -> p.refund; else -> p.secondaryLabel })
+                            Text(label, style = AbType.caption1, color = if (label == "收入") p.income else p.secondaryLabel)
                             Text(value, style = AbType.subhead.copy(fontWeight = FontWeight.Medium).tabular(),
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                color = when (label) { "收入" -> p.income; "退款" -> p.refund; else -> p.label })
+                                color = if (label == "收入") p.income else p.label)
                         }
                     }
                 }
