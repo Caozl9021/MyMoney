@@ -67,8 +67,17 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 fn sync_directory(path: &Path) -> Result<(), std::io::Error> {
-    let dir = File::open(path)?;
-    dir.sync_all()
+    #[cfg(unix)]
+    {
+        let dir = File::open(path)?;
+        return dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows 不支持以普通 File::open 打开目录句柄做 sync_all，交由 NTFS MoveFileEx 原子日志保证。
+        let _ = path;
+        Ok(())
+    }
 }
 
 fn is_valid_sha256_hex(s: &str) -> bool {
