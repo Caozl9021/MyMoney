@@ -204,5 +204,7 @@ interface FamilyTransport {
     companion object {
         /** Hard cap on an in-memory/small request body (large uploads stream from a file). */
         const val MAX_REQUEST_BODY: Long = 1L * 1024 * 1024
+        /** Hard cap on a streamed file upload (matches LedgerBackupApi.MAX_BYTES). */
+        const val MAX_FILE_BODY: Long = 200L * 1024 * 1024
     }
 }

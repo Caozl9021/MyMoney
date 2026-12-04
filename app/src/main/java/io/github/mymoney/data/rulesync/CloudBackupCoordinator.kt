@@ -67,7 +67,7 @@ object CloudBackupCoordinator {
         if (previous.paired && previous.serverUrl.trimEnd('/') != invite.serverUrl.trimEnd('/')) {
             error("更换服务器前请先在连接管理退出当前连接，原备份会保留")
         }
-        PendingInvite.put(invite)
+        if (invite.direct) PendingInvite.clear() else PendingInvite.put(invite)
         val config = previous.copy(serverUrl = invite.serverUrl, ctrlUrl = invite.ctrlUrl, useEmbedded = !invite.direct)
         RuleSyncSettings.save(context, config)
         val wire = transport(context)

@@ -1,3 +1,11 @@
+## 2026-12-04 补充：Native 单二进制 + 可选 IPv6 HTTPS 反向代理（与 Tailscale 并行共存）
+
+当前本机运行形态为 `server-rs` 单二进制 `mymoney-home`（监听 `0.0.0.0:18080`，保留局域网与 Tailscale 通道及 `/admin/cloud-backup` 管理台）；若希望外网不经 Tailscale 直连，可在本机额外起一层 HTTPS 反向代理（例如 Caddy 监听 `:18081` → `127.0.0.1:18080`）：
+
+- **安全边界**：在反代层限制 `/admin`、`/admin/*`、`/v1/admin/*` 仅允许 `private_ranges`（本机及局域网）访问，公网来源返回 `403`，仅放行 `/health` 与 `/v1/*` 设备同步/备份接口。
+- **公网 IPv6 + 免费 HTTPS 证书**：国内家宽封锁 80/443 时，可通过动态域名仅更新固定后缀的公网 IPv6 `AAAA` 记录（清除 `A` 记录），配合 `acme.sh` DNS-01 自动申请并续签 Let's Encrypt 证书，反代监听高位端口（如 `18081`）。
+- **直连免 Key 出码**：在管理台「连接设备」勾选「直连模式（无需 Tailscale Key）」（或 CLI 传 `--direct`），并将 `MYMONEY_SERVER_URL` 设为 `https://<your-domain>:18081`；如需让某台设备走 Tailscale，取消勾选并填 `http://<tailscale-ip>:18080` 与 `tskey` 即可。
+
 ## 个人云备份部署（当前线上 `cloud-backup-161`，接受备份 format 8–12）
 
 2026-11-11：自 `cloud-backup-156` 增量升级到 `cloud-backup-161`（放行 JSON 11/12），迁移幂等、未清表。随后清理回退容器与旧镜像标签，线上仅保留运行中的 `mymoney-home-sync`（161）+ `mymoney-nginx` + `pg-db`（及无关的 clipcascade）。

@@ -30,7 +30,12 @@ class DirectHttpTransport : FamilyTransport {
             throw FamilyTransportException("地址无效", e)
         }
         if (parsed.userInfo != null || parsed.ref != null) throw FamilyTransportException("地址不能包含账号密码或片段")
-        if (body != null && body.length > FamilyTransport.MAX_REQUEST_BODY) {
+        val bodyLimit = when (body) {
+            is FamilyTransport.RequestBody.FromFile -> FamilyTransport.MAX_FILE_BODY
+            is FamilyTransport.RequestBody.Bytes -> FamilyTransport.MAX_REQUEST_BODY
+            null -> 0L
+        }
+        if (body != null && body.length > bodyLimit) {
             throw FamilyTransportException("请求体超过大小限制")
         }
         // Re-check the shared endpoint policy so a caller bug can never bypass it.

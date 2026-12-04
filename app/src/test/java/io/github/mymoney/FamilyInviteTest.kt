@@ -88,6 +88,26 @@ class FamilyInviteTest {
         assertTrue(FamilyInvite.isConnectCode(parsed))
     }
 
+    @Test fun directConnectCodeAllowsEmptyAuthKeyAndCtrlUrl() {
+        val directHttps = FamilyInvite(
+            ctrlUrl = "",
+            authKey = "",
+            serverUrl = "https://home.example.com:18081",
+            deviceName = "小米14",
+            pairCode = "XYZ789AB",
+            direct = true,
+        )
+        val text = FamilyInvite.encode(directHttps)
+        assertTrue(text.startsWith(FamilyInvite.PREFIX))
+        val parsed = FamilyInvite.parse(text)
+        assertEquals(directHttps, parsed)
+        assertTrue(parsed.direct)
+        assertTrue(FamilyInvite.isConnectCode(parsed))
+
+        // 非直连模式仍强制要求 tskey-
+        assertThrows { FamilyInvite.parse(FamilyInvite.encodeQuiet(directHttps.copy(direct = false))) }
+    }
+
     @Test fun v1InviteStillParsesAsNonConnectCode() {
         // 无配对码 → 出 MMJOIN1，仍能被解析，且不被当作完整连接码。
         val text = FamilyInvite.encode(invite)
