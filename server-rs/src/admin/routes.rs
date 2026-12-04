@@ -20,7 +20,7 @@ use crate::analytics::snapshot::load_snapshot;
 use crate::auth::AdminAuth;
 use crate::backup::enrollment::{cancel_invitation, invitation_status, issue_connection_code};
 use crate::backup::storage::{audit_files, stream_verified_backup_file};
-use crate::connect_code::{build_connect_code, render_qr_svg};
+use crate::connect_code::{build_connect_code_with_mode, render_qr_svg};
 use crate::error::{ApiJson, AppError};
 use crate::state::AppState;
 
@@ -37,6 +37,8 @@ pub struct ConnectCodeRequest {
     pub ctrl_url: String,
     #[serde(default)]
     pub device_name: String,
+    #[serde(default)]
+    pub direct: Option<bool>,
 }
 
 /// 管理台会话（刷新免重输密码）：管理密码换短期随机令牌，前端只持久化该令牌。
@@ -87,39 +89,46 @@ pub async fn connect_code(
         return Err(AppError::unprocessable("连接码参数长度超限"));
     }
 
+    let direct = body.direct.unwrap_or(false);
     let server = if !body.server_url.trim().is_empty() {
         body.server_url.trim().to_string()
     } else {
         state.settings.server_url.clone()
     };
-    let network_key = if !body.auth_key.trim().is_empty() {
+    let network_key = if direct {
+        String::new()
+    } else if !body.auth_key.trim().is_empty() {
         body.auth_key.trim().to_string()
     } else {
         state.settings.tskey.clone()
     };
-    let ctrl = if !body.ctrl_url.trim().is_empty() {
+    let ctrl = if direct {
+        String::new()
+    } else if !body.ctrl_url.trim().is_empty() {
         body.ctrl_url.trim().to_string()
     } else {
         state.settings.ctrl_url.clone()
     };
 
     // 先验证完整参数，再入库签发业务授权
-    build_connect_code(
+    build_connect_code_with_mode(
         &ctrl,
         &network_key,
         &server,
         "validation",
         &body.device_name,
+        direct,
     )
     .map_err(AppError::unprocessable)?;
 
     let issued = issue_connection_code(&state.pool, 300).await?;
-    let code = build_connect_code(
+    let code = build_connect_code_with_mode(
         &ctrl,
         &network_key,
         &server,
         &issued.code,
         &body.device_name,
+        direct,
     )
     .map_err(AppError::unprocessable)?;
     let qr_svg = render_qr_svg(&code);

@@ -165,10 +165,16 @@ data class FamilyInvite(
 
         private fun validate(invite: FamilyInvite) {
             val key = invite.authKey
-            if (key.isEmpty()) throw FamilyInviteException("邀请缺少授权码")
-            if (!key.startsWith("tskey-")) throw FamilyInviteException("授权码应以 tskey- 开头")
-            if (key.length > MAX_AUTH_KEY) throw FamilyInviteException("授权码过长")
-            if (key.any { it.isWhitespace() }) throw FamilyInviteException("授权码不能包含空白字符")
+            if (!invite.direct) {
+                if (key.isEmpty()) throw FamilyInviteException("邀请缺少授权码")
+                if (!key.startsWith("tskey-")) throw FamilyInviteException("授权码应以 tskey- 开头")
+                if (key.length > MAX_AUTH_KEY) throw FamilyInviteException("授权码过长")
+                if (key.any { it.isWhitespace() }) throw FamilyInviteException("授权码不能包含空白字符")
+            } else if (key.isNotEmpty()) {
+                if (!key.startsWith("tskey-")) throw FamilyInviteException("授权码应以 tskey- 开头")
+                if (key.length > MAX_AUTH_KEY) throw FamilyInviteException("授权码过长")
+                if (key.any { it.isWhitespace() }) throw FamilyInviteException("授权码不能包含空白字符")
+            }
             val ctrl = invite.ctrlUrl
             if (ctrl.isNotEmpty()) {
                 if (ctrl.length > MAX_URL) throw FamilyInviteException("控制面地址过长")

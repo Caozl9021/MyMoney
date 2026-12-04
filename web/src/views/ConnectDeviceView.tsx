@@ -23,6 +23,7 @@ export const ConnectDeviceView: React.FC = () => {
   const [serverUrl, setServerUrl] = useState('');
   const [ctrlUrl, setCtrlUrl] = useState('');
   const [authKey, setAuthKey] = useState('');
+  const [directMode, setDirectMode] = useState(false);
   const [initializedFromSettings, setInitializedFromSettings] = useState(false);
 
   const [issued, setIssued] = useState<ConnectCodeResponse | null>(null);
@@ -35,6 +36,7 @@ export const ConnectDeviceView: React.FC = () => {
     if (settingsQ.data && !initializedFromSettings) {
       setServerUrl(settingsQ.data.serverUrl);
       setCtrlUrl(settingsQ.data.ctrlUrl);
+      setDirectMode(!settingsQ.data.networkKeyConfigured);
       setInitializedFromSettings(true);
     }
   }, [settingsQ.data, initializedFromSettings]);
@@ -46,11 +48,11 @@ export const ConnectDeviceView: React.FC = () => {
     setErrMsg(null);
   }, [sessionGen]);
 
-  // Poll invitation status every 2 seconds while PENDING
+  // Poll invitation status every 2 seconds while pending or authorized
   useEffect(() => {
     if (!isUnlocked || !issued) return;
-    const curStatus = statusData?.status ?? 'PENDING';
-    if (curStatus !== 'PENDING') return;
+    const curStatus = (statusData?.status ?? 'pending').toLowerCase();
+    if (curStatus !== 'pending' && curStatus !== 'authorized') return;
 
     let cancelled = false;
     const invId = issued.invitationId;
@@ -85,8 +87,9 @@ export const ConnectDeviceView: React.FC = () => {
         body: {
           deviceName: deviceName.trim(),
           serverUrl: serverUrl.trim(),
-          ctrlUrl: ctrlUrl.trim(),
-          authKey: authKey.trim(),
+          ctrlUrl: directMode ? '' : ctrlUrl.trim(),
+          authKey: directMode ? '' : authKey.trim(),
+          direct: directMode,
         },
       });
       setIssued(res);
@@ -120,7 +123,20 @@ export const ConnectDeviceView: React.FC = () => {
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const curStatus = statusData?.status ?? (issued ? 'PENDING' : null);
+  const curStatus = (statusData?.status ?? (issued ? 'pending' : null))?.toLowerCase() ?? null;
+  const isPending = curStatus === 'pending';
+  const isAuthorized = curStatus === 'authorized';
+  const isCompleted = curStatus === 'completed' || curStatus === 'consumed';
+  const isClosed = curStatus === 'cancelled' || curStatus === 'expired';
+  const statusLabel = isCompleted
+    ? '已完成绑定'
+    : isAuthorized
+      ? '已扫码授权，登记中…'
+      : curStatus === 'cancelled'
+        ? '已作废'
+        : curStatus === 'expired'
+          ? '已过期'
+          : '等待扫码';
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
@@ -159,34 +175,56 @@ export const ConnectDeviceView: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="cc-ctrl-url" className="block text-xs font-medium mm-text-secondary mb-1">
-              网络控制面地址（局域网直连可留空）
+            <label className="flex items-start gap-2.5 text-xs mm-text-primary cursor-pointer select-none">
+              <input
+                id="cc-direct-mode"
+                type="checkbox"
+                checked={directMode}
+                onChange={(e) => setDirectMode(e.target.checked)}
+                className="mt-0.5 rounded border-neutral-400"
+              />
+              <span>
+                <span className="font-medium">直连模式（HTTPS 反代或局域网，无需 Tailscale Key）</span>
+                <span className="block mm-text-secondary mt-0.5">
+                  开启后设备直接访问上方家庭服务地址，不启动内嵌组网节点
+                </span>
+              </span>
             </label>
-            <input
-              id="cc-ctrl-url"
-              type="text"
-              value={ctrlUrl}
-              onChange={(e) => setCtrlUrl(e.target.value)}
-              placeholder="可选，如自建 Headscale URL"
-              className="mm-input w-full px-3 py-2 text-xs font-mono"
-            />
           </div>
 
-          <div>
-            <label htmlFor="cc-auth-key" className="block text-xs font-medium mm-text-secondary mb-1">
-              覆盖一次性组网 Key（
-              {settingsQ.data?.networkKeyConfigured ? '服务端已配置默认值，留空即复用' : '当前未预设'}）
-            </label>
-            <input
-              id="cc-auth-key"
-              type="password"
-              autoComplete="off"
-              value={authKey}
-              onChange={(e) => setAuthKey(e.target.value)}
-              placeholder="留空复用服务端配置"
-              className="mm-input w-full px-3 py-2 text-xs font-mono"
-            />
-          </div>
+          {!directMode && (
+            <>
+              <div>
+                <label htmlFor="cc-ctrl-url" className="block text-xs font-medium mm-text-secondary mb-1">
+                  网络控制面地址（局域网直连可留空）
+                </label>
+                <input
+                  id="cc-ctrl-url"
+                  type="text"
+                  value={ctrlUrl}
+                  onChange={(e) => setCtrlUrl(e.target.value)}
+                  placeholder="可选，如自建 Headscale URL"
+                  className="mm-input w-full px-3 py-2 text-xs font-mono"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="cc-auth-key" className="block text-xs font-medium mm-text-secondary mb-1">
+                  覆盖一次性组网 Key（
+                  {settingsQ.data?.networkKeyConfigured ? '服务端已配置默认值，留空即复用' : '当前未预设'}）
+                </label>
+                <input
+                  id="cc-auth-key"
+                  type="password"
+                  autoComplete="off"
+                  value={authKey}
+                  onChange={(e) => setAuthKey(e.target.value)}
+                  placeholder="留空复用服务端配置"
+                  className="mm-input w-full px-3 py-2 text-xs font-mono"
+                />
+              </div>
+            </>
+          )}
 
           {errMsg && (
             <div className="rounded-lg px-3 py-2 text-xs mm-bg-expense-soft mm-text-expense">
@@ -219,28 +257,29 @@ export const ConnectDeviceView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span
                 className={`px-2.5 py-1 rounded-full font-medium ${
-                  curStatus === 'CONSUMED'
+                  isCompleted
                     ? 'mm-bg-income-soft mm-text-income'
-                    : curStatus === 'CANCELLED' || curStatus === 'EXPIRED'
+                    : isClosed
                       ? 'mm-bg-expense-soft mm-text-expense'
                       : 'mm-bg-accent-soft mm-text-accent'
                 }`}
               >
-                状态：{curStatus}
+                状态：{statusLabel}
               </span>
               <span className="mm-text-secondary tabular-nums">
                 过期时间：{formatDateTime(statusData?.expiresAt ?? issued.expiresAt)}
               </span>
             </div>
 
-            {statusData?.status === 'CONSUMED' && (
+            {isCompleted && (
               <div className="mm-card-subtle p-3 text-xs mm-text-income">
-                设备「{statusData.deviceName || statusData.deviceId}」已于{' '}
-                {formatDateTime(statusData.consumedAt)} 成功绑定！
+                设备「{statusData?.deviceName || statusData?.deviceId || '新设备'}」
+                {statusData?.consumedAt ? `已于 ${formatDateTime(statusData.consumedAt)} ` : '已'}
+                成功绑定！
               </div>
             )}
 
-            {issued.qrSvg && curStatus === 'PENDING' && (
+            {issued.qrSvg && isPending && (
               <div className="flex justify-center p-4 bg-white rounded-2xl border mm-divider">
                 <img
                   src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(issued.qrSvg)}`}
@@ -271,7 +310,7 @@ export const ConnectDeviceView: React.FC = () => {
               />
             </div>
 
-            {curStatus === 'PENDING' && (
+            {isPending && (
               <button
                 type="button"
                 disabled={busy}

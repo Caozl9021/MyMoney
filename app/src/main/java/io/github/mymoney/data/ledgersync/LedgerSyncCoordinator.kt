@@ -16,11 +16,13 @@ import io.github.mymoney.data.rulesync.RuleSyncSettings
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class LedgerSyncUiState(
     val busy: Boolean = false,
@@ -68,7 +70,7 @@ object LedgerSyncCoordinator {
         else -> 4
     }
 
-    suspend fun refreshStatus(context: Context) {
+    suspend fun refreshStatus(context: Context) = withContext(Dispatchers.IO) {
         val pending = runCatching { LedgerSyncRepository.pendingCount(context) }.getOrDefault(0)
         val conflicts = runCatching { LedgerSyncRepository.conflictCount(context) }.getOrDefault(0)
         val st = runCatching { LedgerSyncRepository.state(context) }.getOrNull()
@@ -89,13 +91,13 @@ object LedgerSyncCoordinator {
         )
     }
 
-    suspend fun refreshSharedOverview(context: Context): SharedLedgerOverview {
+    suspend fun refreshSharedOverview(context: Context): SharedLedgerOverview = withContext(Dispatchers.IO) {
         val config = RuleSyncSettings.load(context)
         if (!config.paired) throw IOException("请先连接家庭服务")
         val token = RuleSyncSecrets.loadToken(context) ?: throw IOException("设备令牌不存在，请重新配对")
         val overview = LedgerSyncApi.sharedOverview(config.serverUrl, token, transport(context, config))
         applySharedPeersOverview(context, overview.sharedPeers)
-        return overview
+        overview
     }
 
     suspend fun listSharedSources(context: Context): List<SharedLedgerSource> =
@@ -119,7 +121,7 @@ object LedgerSyncCoordinator {
      * 2) 拉取并按 META -> ACCOUNT -> ENTRY -> BILL 顺序叠加 Overlay 快照。
      * 3) 为全本账写入持久化 revision 与 3-way 合并基线，切换 `effectiveLedgerId` 并保存游标。
      */
-    suspend fun joinSharedLedger(context: Context, source: SharedLedgerSource) = mutex.withLock {
+    suspend fun joinSharedLedger(context: Context, source: SharedLedgerSource): Unit = withContext(Dispatchers.IO) { mutex.withLock {
         _state.value = _state.value.copy(busy = true, message = "正在切换到「${source.deviceName}」的共享账本…")
         try {
             val config = RuleSyncSettings.load(context)
@@ -202,10 +204,10 @@ object LedgerSyncCoordinator {
             _state.value = _state.value.copy(busy = false, message = e.message ?: "切换共享账本失败")
             throw e
         }
-    }
+    } }
 
     /** 切回本机独立账本：解绑共享标识并重置游标，本机全部账单与资产数据完整保留。 */
-    suspend fun leaveSharedLedger(context: Context) = mutex.withLock {
+    suspend fun leaveSharedLedger(context: Context): Unit = withContext(Dispatchers.IO) { mutex.withLock {
         val previousBinding = LedgerSyncSettings.sharedBinding(context)
         val config = RuleSyncSettings.load(context)
         if (previousBinding != null && config.paired) {
@@ -244,10 +246,10 @@ object LedgerSyncCoordinator {
             sharedPeerNames = emptyList(),
         )
         refreshStatus(context)
-    }
+    } }
 
     /** 连接后首次合并：拉取全 4 类增量 Overlay 并记录修订基线，未上云账单入队待推。 */
-    suspend fun prepareInitialMerge(context: Context) = mutex.withLock {
+    suspend fun prepareInitialMerge(context: Context): Unit = withContext(Dispatchers.IO) { mutex.withLock {
         _state.value = _state.value.copy(busy = true, message = "正在准备首次合并…")
         try {
             val config = RuleSyncSettings.load(context)
@@ -288,10 +290,10 @@ object LedgerSyncCoordinator {
             _state.value = _state.value.copy(busy = false, message = e.message ?: "首次合并失败")
             throw e
         }
-    }
+    } }
 
     /** 只排空 Outbox（手动备份上传前冲洗用），不做 pull。 */
-    suspend fun pushPending(context: Context): Int = mutex.withLock {
+    suspend fun pushPending(context: Context): Int = withContext(Dispatchers.IO) { mutex.withLock {
         val config = RuleSyncSettings.load(context)
         if (!config.paired) throw IOException("请先连接家庭服务")
         val token = RuleSyncSecrets.loadToken(context) ?: throw IOException("设备令牌不存在，请重新配对")
@@ -308,10 +310,10 @@ object LedgerSyncCoordinator {
         }
         runCatching { refreshStatus(context) }
         pushed
-    }
+    } }
 
     /** 完整自动双向同步：先 Pull 远端增量并按策略合并，再 Push 本机变更。 */
-    suspend fun syncNow(context: Context) = mutex.withLock {
+    suspend fun syncNow(context: Context): Unit = withContext(Dispatchers.IO) { mutex.withLock {
         _state.value = _state.value.copy(busy = true, message = "正在同步账本…")
         try {
             val config = RuleSyncSettings.load(context)
@@ -356,7 +358,7 @@ object LedgerSyncCoordinator {
             _state.value = _state.value.copy(busy = false, message = message)
             throw e
         }
-    }
+    } }
 
     /** 前台切换等静默场景使用：遇到离线/超时不抛异常打扰用户。 */
     suspend fun syncSilently(context: Context) {
@@ -370,7 +372,7 @@ object LedgerSyncCoordinator {
     }
 
     /** 裁决一条手工冲突并立刻尝试与家庭端双向对齐。 */
-    suspend fun resolveConflict(context: Context, itemId: String, choice: ConflictResolutionChoice) {
+    suspend fun resolveConflict(context: Context, itemId: String, choice: ConflictResolutionChoice) = withContext(Dispatchers.IO) {
         mutex.withLock {
             LedgerSyncRepository.resolveConflict(context, itemId, choice)
         }

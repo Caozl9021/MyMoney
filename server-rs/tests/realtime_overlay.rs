@@ -502,7 +502,11 @@ async fn realistic_large_snapshot_overlay_smoke() {
     let base_count = before["total"].as_i64().unwrap();
     let base_expense = before["summary"]["expenseCents"].as_i64().unwrap();
 
-    let t = ts(2026, 11, 19, 23, 0);
+    let t = snap["exportedAt"]
+        .as_i64()
+        .unwrap_or(0)
+        .max(Utc::now().timestamp_millis())
+        + 60_000;
     let pushed = push_item(
         "op_0000000000000020",
         epoch,

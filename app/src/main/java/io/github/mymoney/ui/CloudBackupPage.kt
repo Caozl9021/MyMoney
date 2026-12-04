@@ -58,7 +58,7 @@ internal enum class CloudBackupDestination { HOME, HISTORY, CONNECTION }
  * longer freezes the offline entries (local files, connection management) and a history
  * delete cannot be mistaken for a hang on the home card.
  */
-private enum class CloudBackupBusy { CONNECTION, BACKUP, HISTORY }
+private enum class CloudBackupBusy { CONNECTION, BACKUP, SYNC, HISTORY }
 
 /** AA2 preview preparation state machine, shown while a backup file is being fetched. */
 private enum class PreparePhase { IDLE, DOWNLOADING, VERIFYING, PARSING, READY }
@@ -347,18 +347,25 @@ internal fun CloudBackupPage(
                 }
             }
             if (!needsAuthorization && enrollment == null) {
-                PrimaryButton(text = "立即备份", busy = busy, enabled = !busy && verified,
+                PrimaryButton(
+                    text = "立即备份",
+                    busy = busyKind == CloudBackupBusy.BACKUP,
+                    busyLabel = "正在备份…",
+                    enabled = !busy && !syncState.busy && verified,
                     onClick = { operate(CloudBackupBusy.BACKUP) {
                         val entry = LedgerBackupCoordinator.backupNow(context)
                         lastBackup = "${cloudBackupDate(entry.uploadedAt)} · ${entry.billCount}笔账单"
                         message = "备份成功"
-                    } }, modifier = Modifier.fillMaxWidth())
+                    } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 SecondaryButton(
                     text = "立即同步",
-                    busy = busy || syncState.busy,
+                    busy = busyKind == CloudBackupBusy.SYNC || (busyKind == null && syncState.busy),
+                    busyLabel = "正在同步…",
                     enabled = !busy && !syncState.busy && verified,
                     onClick = {
-                        operate(CloudBackupBusy.BACKUP) {
+                        operate(CloudBackupBusy.SYNC) {
                             LedgerSyncCoordinator.syncNow(context)
                             message = LedgerSyncCoordinator.state.value.message
                         }

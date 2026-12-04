@@ -66,6 +66,8 @@ pub enum Commands {
         device_name: String,
         #[arg(long, default_value = "")]
         reuse_code: String,
+        #[arg(long)]
+        direct: bool,
     },
 }
 
@@ -228,6 +230,7 @@ pub async fn run_cli() {
             server_url,
             device_name,
             reuse_code,
+            direct,
         } => {
             if !reuse_code.trim().is_empty() {
                 eprintln!("云备份不支持复用业务连接码，请重新生成连接码");
@@ -262,6 +265,7 @@ pub async fn run_cli() {
                     "authKey": auth_key,
                     "serverUrl": server,
                     "deviceName": device_name,
+                    "direct": direct,
                 }))
                 .send()
                 .await

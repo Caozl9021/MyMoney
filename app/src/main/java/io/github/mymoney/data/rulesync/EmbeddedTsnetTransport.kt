@@ -90,7 +90,10 @@ class EmbeddedTsnetTransport(
             method.equals("GET", true) && body == null -> get(pathAndQuery, headersJson, readTimeoutMs)
             method.equals("GET", true) && body != null -> throw FamilyTransportException("GET 不支持请求体")
             method.equals("PUT", true) || method.equals("POST", true) -> when (body) {
-                is FamilyTransport.RequestBody.FromFile -> putFile(method, parsed.file, headersJson, body.file, null)
+                is FamilyTransport.RequestBody.FromFile -> {
+                    if (body.length > FamilyTransport.MAX_FILE_BODY) throw FamilyTransportException("请求体超过大小限制")
+                    putFile(method, parsed.file, headersJson, body.file, null)
+                }
                 is FamilyTransport.RequestBody.Bytes -> {
                     // Small rule-sync body: stream via a temp file (never buffer a big
                     // backup here — FromFile path above streams directly).

@@ -15,7 +15,7 @@ use mymoney_home::auth::{hash_token, sha256_bytes};
 use mymoney_home::backup::storage::{audit_files, recycle_pending_backups};
 use mymoney_home::backup::validation::validate_snapshot;
 use mymoney_home::config::Settings;
-use mymoney_home::connect_code::{build_connect_code, render_qr_svg};
+use mymoney_home::connect_code::{build_connect_code, build_connect_code_with_mode, render_qr_svg};
 use mymoney_home::db::apply_schema;
 use mymoney_home::pairing::PairingStore;
 
@@ -56,6 +56,27 @@ fn connect_code_v2_and_qr_validation() {
 
     assert!(build_connect_code("https://c", "abc", "http://s", "X", "").is_err());
     assert!(build_connect_code("https://c", "tskey-a", "http://s", "  ", "").is_err());
+
+    let direct_code = build_connect_code_with_mode(
+        "",
+        "",
+        "https://home.example.com:18081/",
+        "XYZ789AB",
+        "小米平板",
+        true,
+    )
+    .expect("valid direct connect code");
+    assert!(direct_code.starts_with("MMJOIN2."));
+    let direct_raw = URL_SAFE_NO_PAD
+        .decode(&direct_code["MMJOIN2.".len()..])
+        .expect("decode direct base64url");
+    let direct_payload: Value = serde_json::from_slice(&direct_raw).expect("direct json");
+    assert_eq!(direct_payload["v"], 2);
+    assert_eq!(direct_payload["key"], "");
+    assert_eq!(direct_payload["ctrl"], "");
+    assert_eq!(direct_payload["server"], "https://home.example.com:18081");
+    assert_eq!(direct_payload["code"], "XYZ789AB");
+    assert_eq!(direct_payload["direct"], true);
 
     let svg = render_qr_svg(&code).expect("qr svg");
     assert!(svg.contains("<svg"));
@@ -690,6 +711,30 @@ async fn enrollment_concurrency_claim_and_admin_security_parity() {
         .unwrap();
     let payload: Value = serde_json::from_slice(&raw).unwrap();
     let pair_code = payload["code"].as_str().unwrap().to_string();
+
+    // Issue direct MMJOIN2 connect code without tskey
+    let (st, _, dc) = env
+        .json_req(
+            Method::POST,
+            "/v1/admin/connect-code",
+            &admin_hdr,
+            Some(json!({
+                "deviceName": "直连平板",
+                "serverUrl": "https://home.example.com:18081",
+                "direct": true
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let dc_enc = dc["connectCode"].as_str().unwrap();
+    let dc_raw = URL_SAFE_NO_PAD
+        .decode(&dc_enc["MMJOIN2.".len()..])
+        .unwrap();
+    let dc_payload: Value = serde_json::from_slice(&dc_raw).unwrap();
+    assert_eq!(dc_payload["direct"], true);
+    assert_eq!(dc_payload["key"], "");
+    assert_eq!(dc_payload["ctrl"], "");
+    assert_eq!(dc_payload["server"], "https://home.example.com:18081");
 
     // Status lifecycle pending -> authorized -> completed
     let (st, _, status_pending) = env
