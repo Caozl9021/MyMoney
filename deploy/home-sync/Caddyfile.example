@@ -1,0 +1,22 @@
+# 公网 HTTPS 反向代理示例（Caddy v2）
+# 用途：对外在自定义高位端口（如 18081）提供 HTTPS 并转发至本机 127.0.0.1:18080，
+# 同时屏蔽公网访问管理后台，仅放行设备同步与备份 API。
+
+{
+	admin off
+	auto_https disable_redirects
+	persist_config off
+}
+
+:18081 {
+	# 若家宽封锁 80/443，建议使用 acme.sh 通过 DNS-01 签发并安装证书到下方路径
+	tls /path/to/certs/fullchain.pem /path/to/certs/privkey.pem
+
+	@admin_blocked {
+		path /admin /admin/* /v1/admin/*
+		not remote_ip private_ranges
+	}
+	respond @admin_blocked 403
+
+	reverse_proxy 127.0.0.1:18080
+}

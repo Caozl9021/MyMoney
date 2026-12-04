@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mymoney}
+      POSTGRES_USER: ${POSTGRES_USER:-mymoney_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-REPLACE_WITH_DATABASE_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mymoney_app} -d ${POSTGRES_DB:-mymoney}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  home-sync:
+    build:
+      context: ../..
+      dockerfile: deploy/home-sync/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      # Compose 内自动指向同网络 db 容器；若使用外部数据库，可删除此行改由 .env 指定
+      MYMONEY_DATABASE_URL: postgresql://${POSTGRES_USER:-mymoney_app}:${POSTGRES_PASSWORD:-REPLACE_WITH_DATABASE_PASSWORD}@db:5432/${POSTGRES_DB:-mymoney}
+      MYMONEY_BACKUP_DIR: /srv/mymoney-home/backups
+    ports:
+      - "${MYMONEY_PORT:-8080}:${MYMONEY_PORT:-8080}"
+    volumes:
+      - ./backups:/srv/mymoney-home/backups
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${MYMONEY_PORT:-8080}/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  pgdata:
