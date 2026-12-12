@@ -81,11 +81,19 @@ fun AppUpdatePage(onBack: () -> Unit, onOpenDebug: () -> Unit = {}) {
                     }
                 },
             )
-            statusText(state, versionName)?.let { status ->
-                ListRow(
-                    title = "更新",
-                    subtitle = status,
-                )
+            val showSummaryStatus = state.candidate == null || state.status !in setOf(
+                AppUpdateStore.Status.AVAILABLE,
+                AppUpdateStore.Status.DOWNLOADING,
+                AppUpdateStore.Status.VERIFYING,
+                AppUpdateStore.Status.READY,
+            )
+            if (showSummaryStatus) {
+                statusText(state, versionName)?.let { status ->
+                    ListRow(
+                        title = "更新",
+                        subtitle = status,
+                    )
+                }
             }
         }
         feedback?.let { GroupFooter(it) }
