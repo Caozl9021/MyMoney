@@ -60,8 +60,6 @@ object AppUpdateStore {
     private const val DIR = "updates"
     private const val PREFS_NAME = "app_update_prefs"
     private const val KEY_IGNORED_VERSION = "ignored_version_code"
-    private const val KEY_LAST_SILENT_CHECK = "last_silent_check_at"
-    private const val SILENT_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
     private const val PROGRESS_EMIT_INTERVAL_MS = 200L
     private const val MAX_REDIRECTS = 6
     private const val CONNECT_TIMEOUT_MS = 15_000
@@ -110,16 +108,13 @@ object AppUpdateStore {
         scope.launch { download() }
     }
 
-    /** 启动/回前台静默检查更新（24 小时冷却；仅在联网且发现未忽略的新版本时自动弹窗一次）。 */
+    /** 冷启动静默检查更新：每次打开 App 检查一次（同进程同一版本只弹一次，点过「忽略此版本」则在下次更高版本发布前不再自动弹窗）。 */
     fun silentCheckIfDue() {
         val context = appContext ?: return
         val curStatus = mutable.value.status
         if (curStatus == Status.CHECKING || curStatus == Status.DOWNLOADING || curStatus == Status.VERIFYING) return
         if (!isNetworkConnected(context)) return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        val last = prefs.getLong(KEY_LAST_SILENT_CHECK, 0L)
-        if (now - last < SILENT_CHECK_INTERVAL_MS) return
+        if (silentPromptedVersion != null) return
         scope.launch {
             runCatching { checkForUpdates(openDialogOnUpdate = false, isSilent = true) }
         }
@@ -137,12 +132,6 @@ object AppUpdateStore {
             val current = PackageInfoCompat.getLongVersionCode(info)
             val selection = GitHubAppUpdates.check(current, Build.VERSION.SDK_INT)
             val checkedAt = System.currentTimeMillis()
-            if (isSilent) {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putLong(KEY_LAST_SILENT_CHECK, checkedAt)
-                    .apply()
-            }
             val candidate = selection.bestCompatible
             val downloaded = mutable.value.downloaded
             if (candidate == null) {
@@ -165,8 +154,9 @@ object AppUpdateStore {
             } else if (downloaded != null && downloaded.manifest.versionCode == candidate.manifest.versionCode &&
                 downloaded.manifest.sha256 == candidate.manifest.sha256
             ) {
+                val notIgnored = prevIgnored == null || candidate.manifest.versionCode > prevIgnored
                 val shouldAutoPop = isSilent &&
-                    candidate.manifest.versionCode != prevIgnored &&
+                    notIgnored &&
                     silentPromptedVersion != candidate.manifest.versionCode
                 if (shouldAutoPop) silentPromptedVersion = candidate.manifest.versionCode
                 mutable.value = State(
@@ -182,8 +172,9 @@ object AppUpdateStore {
                     message = "已下载 ${candidate.manifest.versionName}，可直接安装",
                 )
             } else {
+                val notIgnored = prevIgnored == null || candidate.manifest.versionCode > prevIgnored
                 val shouldAutoPop = isSilent &&
-                    candidate.manifest.versionCode != prevIgnored &&
+                    notIgnored &&
                     silentPromptedVersion != candidate.manifest.versionCode
                 if (shouldAutoPop) silentPromptedVersion = candidate.manifest.versionCode
                 mutable.value = State(
