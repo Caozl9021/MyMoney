@@ -31,7 +31,7 @@ export const AmountHistogram: React.FC<{
           <button
             type="button"
             onClick={() => setMode('count')}
-            className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${
+            className={`px-2 py-0.5 rounded-[5px] text-[11px] font-medium ${
               mode === 'count' ? 'bg-[var(--bg-card)] mm-text-accent' : 'mm-text-secondary'
             }`}
           >
@@ -40,7 +40,7 @@ export const AmountHistogram: React.FC<{
           <button
             type="button"
             onClick={() => setMode('cents')}
-            className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${
+            className={`px-2 py-0.5 rounded-[5px] text-[11px] font-medium ${
               mode === 'cents' ? 'bg-[var(--bg-card)] mm-text-accent' : 'mm-text-secondary'
             }`}
           >

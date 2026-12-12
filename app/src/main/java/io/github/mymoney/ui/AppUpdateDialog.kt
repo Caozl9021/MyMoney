@@ -83,7 +83,7 @@ fun AppUpdateDialog() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 64.dp, max = 264.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(palette.cardBg.copy(alpha = 0.85f))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 14.dp),
