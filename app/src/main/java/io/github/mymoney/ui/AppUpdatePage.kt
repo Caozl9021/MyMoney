@@ -94,7 +94,7 @@ fun AppUpdatePage(onBack: () -> Unit, onOpenDebug: () -> Unit = {}) {
             InsetGroup {
                 ListRow(
                     title = "新版本 ${candidate.manifest.versionName} (${candidate.manifest.versionCode})",
-                    subtitle = "Android ${candidate.manifest.minSdk}+ · ${formatSize(candidate.manifest.sizeBytes)}",
+                    subtitle = "Android ${androidMinVersionLabel(candidate.manifest.minSdk)}+ · ${formatSize(candidate.manifest.sizeBytes)}",
                     chevron = true,
                     onClick = { AppUpdateStore.showDialog() },
                 )

@@ -88,7 +88,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
 }
 
 private val INLINE_TOKEN_REGEX = Regex(
-    """(\*\*[^*\n]+\*\*)|(`[^`\n]+`)|(\[[^\]\n]+\]\(https?://[^)\s]+\))|(\*[^*\n]+\*)""",
+    """(\*\*[^*\n]+\*\*)|(``[^`\n]+``)|(`[^`\n]+`)|(\[[^\]\n]+\]\(https?://[^)\s]+\))|(\*[^*\n]+\*)""",
 )
 
 internal fun buildMarkdownInlineText(
@@ -107,6 +107,19 @@ internal fun buildMarkdownInlineText(
             token.startsWith("**") && token.endsWith("**") && token.length > 4 -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                     append(token.substring(2, token.length - 2))
+                }
+            }
+            token.startsWith("``") && token.endsWith("``") && token.length > 4 -> {
+                val inner = token.substring(2, token.length - 2).trim()
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = codeTextColor,
+                        background = codeBgColor,
+                    ),
+                ) {
+                    append(" $inner ")
                 }
             }
             token.startsWith("`") && token.endsWith("`") && token.length > 2 -> {
@@ -198,27 +211,32 @@ fun MarkdownNotesText(
                 is MarkdownBlock.BulletItem -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        if (block.marker != null) {
-                            Text(
-                                text = block.marker,
-                                style = TextStyle(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.accent,
-                                ),
-                                modifier = Modifier.widthIn(min = 18.dp),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 7.dp)
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.accent),
-                            )
+                        Box(
+                            modifier = Modifier.widthIn(min = 16.dp),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            if (block.marker != null) {
+                                Text(
+                                    text = block.marker,
+                                    style = TextStyle(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.accent,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 7.dp)
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent),
+                                )
+                            }
                         }
                         Text(
                             text = buildMarkdownInlineText(block.text, palette.accent, codeBg, codeText),
