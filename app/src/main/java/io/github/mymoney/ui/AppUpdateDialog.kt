@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,8 +84,7 @@ fun AppUpdateDialog() {
                     .fillMaxWidth()
                     .heightIn(min = 64.dp, max = 264.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(palette.cardBg.copy(alpha = 0.75f))
-                    .border(0.5.dp, palette.separator.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .background(palette.cardBg.copy(alpha = 0.85f))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 14.dp),
             ) {
