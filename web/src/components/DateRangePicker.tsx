@@ -168,7 +168,7 @@ export const DateRangePicker: React.FC<{ activeLabel?: string }> = ({ activeLabe
                   setPeriodMode('ledger');
                   setCustomRange(null);
                 }}
-                className={`px-2.5 py-1 rounded-md font-medium ${
+                className={`px-2.5 py-1 rounded-[5px] font-medium ${
                   periodMode === 'ledger' && !customRange
                     ? 'bg-[var(--bg-card)] mm-text-accent shadow-xs'
                     : 'mm-text-secondary'
@@ -182,7 +182,7 @@ export const DateRangePicker: React.FC<{ activeLabel?: string }> = ({ activeLabe
                   setPeriodMode('calendar');
                   setCustomRange(null);
                 }}
-                className={`px-2.5 py-1 rounded-md font-medium ${
+                className={`px-2.5 py-1 rounded-[5px] font-medium ${
                   periodMode === 'calendar' && !customRange
                     ? 'bg-[var(--bg-card)] mm-text-accent shadow-xs'
                     : 'mm-text-secondary'
@@ -276,7 +276,7 @@ export const DateRangePicker: React.FC<{ activeLabel?: string }> = ({ activeLabe
                     key={cell.ymd}
                     type="button"
                     onClick={() => handleDayClick(cell.ymd as string)}
-                    className={`h-7 rounded-md flex items-center justify-center transition-colors ${
+                    className={`h-7 rounded-lg flex items-center justify-center transition-colors ${
                       isEdge
                         ? 'bg-[var(--accent-primary)] text-white font-semibold'
                         : inRange

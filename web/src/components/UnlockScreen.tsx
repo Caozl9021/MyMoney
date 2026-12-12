@@ -16,7 +16,7 @@ export const UnlockScreen: React.FC = () => {
     <div className="min-h-screen mm-bg-canvas flex items-center justify-center p-4">
       <div className="w-full max-w-md mm-card p-7">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl mm-bg-accent-soft flex items-center justify-center">
+          <div className="w-10 h-10 rounded-[10px] mm-bg-accent-soft flex items-center justify-center">
             <ShieldCheck className="w-5 h-5 mm-text-accent" />
           </div>
           <div>
@@ -48,7 +48,7 @@ export const UnlockScreen: React.FC = () => {
           </div>
 
           {unlockError && (
-            <div className="rounded-lg px-3 py-2 text-xs mm-bg-expense-soft mm-text-expense">
+            <div className="rounded-[10px] px-3 py-2 text-xs mm-bg-expense-soft mm-text-expense">
               {unlockError}
             </div>
           )}
@@ -56,7 +56,7 @@ export const UnlockScreen: React.FC = () => {
           <button
             type="submit"
             disabled={isUnlocking || !input.trim()}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-sm font-medium bg-[var(--accent-primary)] text-white disabled:opacity-50 transition-opacity"
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-[10px] text-sm font-medium bg-[var(--accent-primary)] text-white disabled:opacity-50 transition-opacity"
           >
             <span>{isUnlocking ? '验证中…' : '解锁仪表盘'}</span>
             <ArrowRight className="w-4 h-4" />

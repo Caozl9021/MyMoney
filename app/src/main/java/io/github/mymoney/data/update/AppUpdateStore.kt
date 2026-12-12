@@ -120,7 +120,6 @@ object AppUpdateStore {
         val now = System.currentTimeMillis()
         val last = prefs.getLong(KEY_LAST_SILENT_CHECK, 0L)
         if (now - last < SILENT_CHECK_INTERVAL_MS) return
-        prefs.edit().putLong(KEY_LAST_SILENT_CHECK, now).apply()
         scope.launch {
             runCatching { checkForUpdates(openDialogOnUpdate = false, isSilent = true) }
         }
@@ -138,6 +137,12 @@ object AppUpdateStore {
             val current = PackageInfoCompat.getLongVersionCode(info)
             val selection = GitHubAppUpdates.check(current, Build.VERSION.SDK_INT)
             val checkedAt = System.currentTimeMillis()
+            if (isSilent) {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_LAST_SILENT_CHECK, checkedAt)
+                    .apply()
+            }
             val candidate = selection.bestCompatible
             val downloaded = mutable.value.downloaded
             if (candidate == null) {
