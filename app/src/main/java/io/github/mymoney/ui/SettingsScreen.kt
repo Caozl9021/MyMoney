@@ -325,6 +325,15 @@ fun SettingsScreen(
     val contentReady = !pageTransition.isRunning && pageTransition.currentState == pagePath && pageTransition.targetState == pagePath
     val rightContentReady = !rightTransition.isRunning && rightTransition.currentState == detailPath && rightTransition.targetState == detailPath
     val monthStartDay = rememberMonthStartDay()
+    val updateState by io.github.mymoney.data.update.AppUpdateStore.state.collectAsStateWithLifecycle()
+    val aboutTrailing = when (updateState.status) {
+        io.github.mymoney.data.update.AppUpdateStore.Status.DOWNLOADING -> "下载中 ${updateState.progress}%"
+        io.github.mymoney.data.update.AppUpdateStore.Status.VERIFYING -> "校验中…"
+        io.github.mymoney.data.update.AppUpdateStore.Status.READY -> "待安装"
+        io.github.mymoney.data.update.AppUpdateStore.Status.AVAILABLE ->
+            "新版本 ${updateState.candidate?.manifest?.versionName.orEmpty()}"
+        else -> appVersion.ifBlank { null }
+    }
 
     @Composable
     fun DirectoryColumn(
@@ -414,7 +423,7 @@ fun SettingsScreen(
                             SettingsLink(
                                 "关于",
                                 AbIcons.Info,
-                                trailingText = appVersion.ifBlank { null },
+                                trailingText = aboutTrailing,
                                 selected = highlightedSection == SettingsPage.ABOUT,
                             ) { onSelectSection(SettingsPage.ABOUT) },
                         ),

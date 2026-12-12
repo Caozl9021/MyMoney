@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -30,7 +32,7 @@ import java.util.UUID
 object AppUpdateStore {
     enum class Status {
         IDLE, CHECKING, UP_TO_DATE, AVAILABLE, INCOMPATIBLE,
-        DOWNLOADING, READY, NEED_PERMISSION, INSTALL_LAUNCHED, ERROR,
+        DOWNLOADING, VERIFYING, READY, NEED_PERMISSION, INSTALL_LAUNCHED, ERROR,
     }
 
     data class Downloaded(
@@ -45,11 +47,22 @@ object AppUpdateStore {
         val incompatible: GitHubAppUpdates.Candidate? = null,
         val downloaded: Downloaded? = null,
         val progress: Int = 0,
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val speedBytesPerSec: Long = 0L,
+        val etaSeconds: Long? = null,
+        val dialogVisible: Boolean = false,
+        val ignoredVersionCode: Long? = null,
         val message: String? = null,
         val checkedAt: Long? = null,
     )
 
     private const val DIR = "updates"
+    private const val PREFS_NAME = "app_update_prefs"
+    private const val KEY_IGNORED_VERSION = "ignored_version_code"
+    private const val KEY_LAST_SILENT_CHECK = "last_silent_check_at"
+    private const val SILENT_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
+    private const val PROGRESS_EMIT_INTERVAL_MS = 200L
     private const val MAX_REDIRECTS = 6
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 20_000
@@ -58,16 +71,68 @@ object AppUpdateStore {
     val state: StateFlow<State> = mutable.asStateFlow()
     private var appContext: Context? = null
     @Volatile private var downloadCancelled = false
+    @Volatile private var silentPromptedVersion: Long? = null
 
     fun init(context: Context) {
         if (appContext != null) return
-        appContext = context.applicationContext
-        scope.launch { restoreDownloaded(context.applicationContext) }
+        val app = context.applicationContext
+        appContext = app
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val ignored = prefs.getLong(KEY_IGNORED_VERSION, -1L).takeIf { it > 0L }
+        mutable.update { it.copy(ignoredVersionCode = ignored) }
+        scope.launch { restoreDownloaded(app) }
     }
 
-    suspend fun checkForUpdates() {
+    fun showDialog() {
+        mutable.update { it.copy(dialogVisible = true) }
+    }
+
+    fun dismissDialog() {
+        mutable.update { it.copy(dialogVisible = false) }
+    }
+
+    fun ignoreCandidate() {
+        val candidate = mutable.value.candidate ?: return
+        val versionCode = candidate.manifest.versionCode
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putLong(KEY_IGNORED_VERSION, versionCode)
+            ?.apply()
+        mutable.update { it.copy(ignoredVersionCode = versionCode, dialogVisible = false) }
+    }
+
+    fun startCheckForUpdates(openDialogOnUpdate: Boolean = true) {
+        scope.launch { checkForUpdates(openDialogOnUpdate = openDialogOnUpdate) }
+    }
+
+    fun startDownload() {
+        if (mutable.value.status == Status.DOWNLOADING || mutable.value.status == Status.VERIFYING) return
+        scope.launch { download() }
+    }
+
+    /** 启动/回前台静默检查更新（24 小时冷却；仅在联网且发现未忽略的新版本时自动弹窗一次）。 */
+    fun silentCheckIfDue() {
+        val context = appContext ?: return
+        val curStatus = mutable.value.status
+        if (curStatus == Status.CHECKING || curStatus == Status.DOWNLOADING || curStatus == Status.VERIFYING) return
+        if (!isNetworkConnected(context)) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong(KEY_LAST_SILENT_CHECK, 0L)
+        if (now - last < SILENT_CHECK_INTERVAL_MS) return
+        prefs.edit().putLong(KEY_LAST_SILENT_CHECK, now).apply()
+        scope.launch {
+            runCatching { checkForUpdates(openDialogOnUpdate = false, isSilent = true) }
+        }
+    }
+
+    suspend fun checkForUpdates(openDialogOnUpdate: Boolean = true, isSilent: Boolean = false) {
         val context = requireContext()
-        mutable.update { it.copy(status = Status.CHECKING, message = null) }
+        val prevDialog = mutable.value.dialogVisible
+        val prevIgnored = mutable.value.ignoredVersionCode
+        if (!isSilent) {
+            mutable.update { it.copy(status = Status.CHECKING, message = null) }
+        }
         try {
             val info = packageInfo(context)
             val current = PackageInfoCompat.getLongVersionCode(info)
@@ -80,38 +145,59 @@ object AppUpdateStore {
                     mutable.value = State(
                         status = Status.INCOMPATIBLE,
                         incompatible = selection.bestIncompatible,
+                        ignoredVersionCode = prevIgnored,
+                        dialogVisible = prevDialog,
                         checkedAt = checkedAt,
                     )
                 } else {
                     mutable.value = State(
                         status = Status.UP_TO_DATE,
+                        ignoredVersionCode = prevIgnored,
+                        dialogVisible = prevDialog,
                         checkedAt = checkedAt,
                     )
                 }
             } else if (downloaded != null && downloaded.manifest.versionCode == candidate.manifest.versionCode &&
                 downloaded.manifest.sha256 == candidate.manifest.sha256
             ) {
+                val shouldAutoPop = isSilent &&
+                    candidate.manifest.versionCode != prevIgnored &&
+                    silentPromptedVersion != candidate.manifest.versionCode
+                if (shouldAutoPop) silentPromptedVersion = candidate.manifest.versionCode
                 mutable.value = State(
                     status = Status.READY,
                     candidate = candidate,
                     downloaded = downloaded,
                     progress = 100,
+                    downloadedBytes = candidate.manifest.sizeBytes,
+                    totalBytes = candidate.manifest.sizeBytes,
+                    ignoredVersionCode = prevIgnored,
+                    dialogVisible = prevDialog || openDialogOnUpdate || shouldAutoPop,
                     checkedAt = checkedAt,
                     message = "已下载 ${candidate.manifest.versionName}，可直接安装",
                 )
             } else {
+                val shouldAutoPop = isSilent &&
+                    candidate.manifest.versionCode != prevIgnored &&
+                    silentPromptedVersion != candidate.manifest.versionCode
+                if (shouldAutoPop) silentPromptedVersion = candidate.manifest.versionCode
                 mutable.value = State(
                     status = Status.AVAILABLE,
                     candidate = candidate,
+                    totalBytes = candidate.manifest.sizeBytes,
+                    ignoredVersionCode = prevIgnored,
+                    dialogVisible = prevDialog || openDialogOnUpdate || shouldAutoPop,
                     checkedAt = checkedAt,
                 )
             }
         } catch (error: Exception) {
-            mutable.update {
-                it.copy(
-                    status = Status.ERROR,
-                    message = error.message ?: "检查更新失败，请稍后重试",
-                )
+            if (!isSilent) {
+                mutable.update {
+                    it.copy(
+                        status = Status.ERROR,
+                        message = error.message ?: "检查更新失败，请稍后重试",
+                    )
+                }
             }
         }
     }
@@ -127,11 +213,40 @@ object AppUpdateStore {
         val part = File(dir, "update-${UUID.randomUUID()}.part")
         val target = File(dir, "update-${UUID.randomUUID()}.apk")
         mutable.update {
-            it.copy(status = Status.DOWNLOADING, progress = 0, message = null, downloaded = null)
+            it.copy(
+                status = Status.DOWNLOADING,
+                progress = 0,
+                downloadedBytes = 0L,
+                totalBytes = candidate.manifest.sizeBytes,
+                speedBytesPerSec = 0L,
+                etaSeconds = null,
+                message = null,
+                downloaded = null,
+            )
         }
         try {
-            downloadTo(candidate, part) { progress ->
-                mutable.update { it.copy(progress = progress.coerceIn(0, 100)) }
+            downloadTo(candidate, part) { downloadedBytes, totalBytes, speed, eta ->
+                val progress = if (totalBytes <= 0L) 0 else ((downloadedBytes * 100) / totalBytes).toInt()
+                mutable.update {
+                    it.copy(
+                        progress = progress.coerceIn(0, 100),
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = speed,
+                        etaSeconds = eta,
+                    )
+                }
+            }
+            mutable.update {
+                it.copy(
+                    status = Status.VERIFYING,
+                    progress = 100,
+                    downloadedBytes = candidate.manifest.sizeBytes,
+                    totalBytes = candidate.manifest.sizeBytes,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = 0L,
+                    message = "正在校验 SHA-256 与签名证书…",
+                )
             }
             if (part.length() != candidate.manifest.sizeBytes) {
                 throw IOException("下载文件大小与更新说明不一致")
@@ -147,8 +262,12 @@ object AppUpdateStore {
                 it.copy(
                     status = Status.READY,
                     progress = 100,
+                    downloadedBytes = candidate.manifest.sizeBytes,
+                    totalBytes = candidate.manifest.sizeBytes,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = 0L,
                     downloaded = Downloaded(target, candidate.manifest, candidate.manifestJson),
-                    message = "已下载 ${candidate.manifest.versionName}，可直接安装",
+                    message = "已完成 SHA-256 与签名校验",
                 )
             }
         } catch (error: Exception) {
@@ -157,11 +276,21 @@ object AppUpdateStore {
             File(target.absolutePath + ".json").delete()
             mutable.update {
                 if (downloadCancelled) {
-                    it.copy(status = Status.AVAILABLE, progress = 0, message = "下载已取消")
+                    it.copy(
+                        status = Status.AVAILABLE,
+                        progress = 0,
+                        downloadedBytes = 0L,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = null,
+                        message = "下载已取消",
+                    )
                 } else {
                     it.copy(
                         status = Status.ERROR,
                         progress = 0,
+                        downloadedBytes = 0L,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = null,
                         message = error.message ?: "下载失败，请稍后重试",
                     )
                 }
@@ -234,7 +363,12 @@ object AppUpdateStore {
     fun clearDownload() {
         val context = appContext ?: return
         updateDir(context).listFiles()?.forEach { it.delete() }
-        mutable.update { State(checkedAt = it.checkedAt) }
+        mutable.update {
+            State(
+                checkedAt = it.checkedAt,
+                ignoredVersionCode = it.ignoredVersionCode,
+            )
+        }
     }
 
     private suspend fun restoreDownloaded(context: Context) {
@@ -260,7 +394,11 @@ object AppUpdateStore {
         }
     }
 
-    private fun downloadTo(candidate: GitHubAppUpdates.Candidate, target: File, onProgress: (Int) -> Unit) {
+    private fun downloadTo(
+        candidate: GitHubAppUpdates.Candidate,
+        target: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long, etaSeconds: Long?) -> Unit,
+    ) {
         var current = URL(candidate.apk.url)
         var redirects = 0
         var connection: HttpURLConnection? = null
@@ -291,7 +429,11 @@ object AppUpdateStore {
                 throw IOException("更新文件超过大小限制")
             }
             val digest = MessageDigest.getInstance("SHA-256")
+            val expectedTotal = candidate.manifest.sizeBytes.coerceAtLeast(1L)
             var total = 0L
+            var lastEmitAt = System.currentTimeMillis()
+            var lastEmitBytes = 0L
+            var smoothedSpeed = 0.0
             FileOutputStream(target).use { output ->
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(64 * 1024)
@@ -303,9 +445,18 @@ object AppUpdateStore {
                         if (total > candidate.manifest.sizeBytes) throw IOException("更新文件超过大小限制")
                         output.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
-                        val progress = if (candidate.manifest.sizeBytes == 0L) 0
-                        else ((total * 100) / candidate.manifest.sizeBytes).toInt()
-                        onProgress(progress)
+                        val now = System.currentTimeMillis()
+                        val elapsed = now - lastEmitAt
+                        if (elapsed >= PROGRESS_EMIT_INTERVAL_MS || total == candidate.manifest.sizeBytes) {
+                            val instantSpeed = if (elapsed > 0L) ((total - lastEmitBytes) * 1000.0) / elapsed else 0.0
+                            smoothedSpeed = if (smoothedSpeed <= 0.0) instantSpeed else smoothedSpeed * 0.65 + instantSpeed * 0.35
+                            val speedLong = smoothedSpeed.toLong().coerceAtLeast(0L)
+                            val remaining = (candidate.manifest.sizeBytes - total).coerceAtLeast(0L)
+                            val eta = if (speedLong > 0L && remaining > 0L) (remaining + speedLong - 1L) / speedLong else null
+                            onProgress(total, expectedTotal, speedLong, eta)
+                            lastEmitAt = now
+                            lastEmitBytes = total
+                        }
                     }
                 }
             }
@@ -365,6 +516,13 @@ object AppUpdateStore {
             info.signatures.orEmpty()
         }
         return signatures.map { sha256(it.toByteArray()) }.toSet()
+    }
+
+    private fun isNetworkConnected(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     private fun requireContext(): Context = appContext ?: error("AppUpdateStore 尚未初始化")
