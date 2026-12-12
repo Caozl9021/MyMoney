@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +37,7 @@ import io.github.mymoney.ui.design.InsetGroup
 import io.github.mymoney.ui.design.ListRow
 import io.github.mymoney.ui.design.LocalAbPalette
 import io.github.mymoney.ui.design.LocalReduceMotion
+import io.github.mymoney.ui.design.MarkdownNotesText
 import io.github.mymoney.ui.design.PrimaryButton
 import io.github.mymoney.ui.design.SecondaryButton
 import io.github.mymoney.ui.design.SettingsIconBadge
@@ -93,12 +95,17 @@ fun AppUpdatePage(onBack: () -> Unit, onOpenDebug: () -> Unit = {}) {
                 ListRow(
                     title = "新版本 ${candidate.manifest.versionName} (${candidate.manifest.versionCode})",
                     subtitle = "Android ${candidate.manifest.minSdk}+ · ${formatSize(candidate.manifest.sizeBytes)}",
+                    chevron = true,
+                    onClick = { AppUpdateStore.showDialog() },
                 )
-                ListRow(
-                    title = "更新说明",
-                    subtitle = candidate.manifest.notes.ifBlank { "无" },
-                    subtitleMaxLines = 20,
-                )
+            }
+            if (candidate.manifest.notes.isNotBlank()) {
+                InsetGroup {
+                    MarkdownNotesText(
+                        markdown = candidate.manifest.notes,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                }
             }
         }
 
@@ -114,8 +121,8 @@ fun AppUpdatePage(onBack: () -> Unit, onOpenDebug: () -> Unit = {}) {
                     label = "update-download-progress",
                 )
                 PrimaryButton(
-                    text = "下载中 ${state.progress}%", onClick = {}, modifier = Modifier.fillMaxWidth(),
-                    enabled = false, busy = true, busyLabel = "下载中 ${state.progress}%",
+                    text = "下载中 ${state.progress}%", onClick = { AppUpdateStore.showDialog() }, modifier = Modifier.fillMaxWidth(),
+                    enabled = true, busy = true, busyLabel = "下载中 ${state.progress}%",
                 )
                 Box(
                     Modifier
@@ -131,15 +138,26 @@ fun AppUpdatePage(onBack: () -> Unit, onOpenDebug: () -> Unit = {}) {
                             .background(LocalAbPalette.current.accent, RoundedCornerShape(100.dp)),
                     )
                 }
+                val speedText = buildList {
+                    if (state.totalBytes > 0L) {
+                        add("${formatBytes(state.downloadedBytes)} / ${formatBytes(state.totalBytes)}")
+                    }
+                    if (state.speedBytesPerSec > 0L) add("${formatBytes(state.speedBytesPerSec)}/s")
+                    state.etaSeconds?.takeIf { it > 0L }?.let { add("剩余约 ${formatDuration(it)}") }
+                }.joinToString(" · ")
+                if (speedText.isNotEmpty()) GroupFooter(speedText)
                 SecondaryButton(
                     text = "取消下载", onClick = { AppUpdateStore.cancelDownload() },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            AppUpdateStore.Status.VERIFYING -> PrimaryButton(
+                text = "正在校验安装包…", onClick = { AppUpdateStore.showDialog() },
+                modifier = Modifier.fillMaxWidth(), enabled = false, busy = true,
+            )
             AppUpdateStore.Status.AVAILABLE -> PrimaryButton(
-                text = "下载更新", onClick = {
-                    scope.launch(Dispatchers.IO) { AppUpdateStore.download() }
-                }, modifier = Modifier.fillMaxWidth(),
+                text = "查看更新并下载", onClick = { AppUpdateStore.showDialog() },
+                modifier = Modifier.fillMaxWidth(),
             )
             AppUpdateStore.Status.READY -> {
                 PrimaryButton(
@@ -160,14 +178,12 @@ fun AppUpdatePage(onBack: () -> Unit, onOpenDebug: () -> Unit = {}) {
                 modifier = Modifier.fillMaxWidth(),
             )
             AppUpdateStore.Status.INCOMPATIBLE -> PrimaryButton(
-                text = "重新检查", onClick = {
-                    scope.launch(Dispatchers.IO) { AppUpdateStore.checkForUpdates() }
-                }, modifier = Modifier.fillMaxWidth(),
+                text = "重新检查", onClick = { AppUpdateStore.startCheckForUpdates(openDialogOnUpdate = true) },
+                modifier = Modifier.fillMaxWidth(),
             )
             else -> PrimaryButton(
-                text = "检查更新", onClick = {
-                    scope.launch(Dispatchers.IO) { AppUpdateStore.checkForUpdates() }
-                }, modifier = Modifier.fillMaxWidth(),
+                text = "检查更新", onClick = { AppUpdateStore.startCheckForUpdates(openDialogOnUpdate = true) },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
 
@@ -210,6 +226,7 @@ private fun statusText(state: AppUpdateStore.State, currentVersion: String): Str
         else "需要 Android ${manifest.minSdk}+（当前 API ${Build.VERSION.SDK_INT}）"
     }
     AppUpdateStore.Status.DOWNLOADING -> "下载中 ${state.progress}%"
+    AppUpdateStore.Status.VERIFYING -> "正在校验…"
     AppUpdateStore.Status.READY -> "已下载 ${state.downloaded?.manifest?.versionName.orEmpty()}"
     AppUpdateStore.Status.NEED_PERMISSION -> state.message ?: "请允许安装应用"
     AppUpdateStore.Status.INSTALL_LAUNCHED -> state.message ?: "已打开安装器"

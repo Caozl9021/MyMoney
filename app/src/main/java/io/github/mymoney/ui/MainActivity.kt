@@ -555,6 +555,11 @@ private fun AppContent(
         onEditorVisibilityChanged(editors.values.any { it })
     }
     val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        io.github.mymoney.data.update.AppUpdateStore.init(context.applicationContext)
+        io.github.mymoney.data.update.AppUpdateStore.silentCheckIfDue()
+    }
+    AppUpdateDialog()
     val p = LocalAbPalette.current
     val reduceMotion = LocalReduceMotion.current
     val windowLayout = LocalAbWindowLayout.current
