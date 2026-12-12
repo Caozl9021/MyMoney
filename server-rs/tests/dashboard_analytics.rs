@@ -489,6 +489,8 @@ fn real_sample_snapshot_smoke_benchmark() {
         overlay_revision: 0,
         overlay_updated_at: None,
         overlay_count: 0,
+        source_mode: "backup".to_string(),
+        ledger_id: None,
     };
 
     let t0 = Instant::now();

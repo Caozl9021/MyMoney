@@ -35,8 +35,12 @@ pub struct SnapshotMeta {
     pub overlay_revision: i64,
     /// 最新一条增量的内容时间（content_updated_at / deleted_at 的较大者）。
     pub overlay_updated_at: Option<DateTime<Utc>>,
-    /// 本次 Overlay 实际叠加的增量行数。
+    /// 本次 Overlay 实际叠加的增量行数（实时模式下为活跃条目总数）。
     pub overlay_count: i64,
+    /// `"live"` 表示直接读取 `ledger_items` 实时主账本；`"backup"` 表示读取不可变历史快照。
+    pub source_mode: String,
+    /// 实时模式下的活跃 `ledger_id`。
+    pub ledger_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug)]
@@ -891,91 +895,6 @@ pub fn apply_ledger_overlay(parsed: &mut ParsedSnapshot, rows: &[OverlayItem]) -
     applied
 }
 
-async fn is_latest_snapshot_for_device(
-    pool: &PgPool,
-    space_id: Uuid,
-    device_id: Uuid,
-    backup_id: Uuid,
-) -> Result<bool, AppError> {
-    let row = sqlx::query(
-        r#"SELECT id FROM ledger_backups
-           WHERE space_id=$1 AND device_id=$2 AND deleted_at IS NULL
-           ORDER BY uploaded_at DESC, id DESC LIMIT 1"#,
-    )
-    .bind(space_id)
-    .bind(device_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match row {
-        Some(r) => r.try_get::<Uuid, _>("id")? == backup_id,
-        None => false,
-    })
-}
-
-async fn overlay_state(
-    pool: &PgPool,
-    space_id: Uuid,
-    ledger_id: Uuid,
-    exported_at_ms: i64,
-) -> Result<(i64, Option<DateTime<Utc>>), AppError> {
-    // 只统计真正需要叠加的行：墓碑（删除事件在快照之后或之前都无害）与内容晚于基准快照的
-    // 增量；早于快照的非删除行已经包含在快照里，不再重复覆盖。
-    let row = sqlx::query(
-        r#"SELECT COALESCE(MAX(revision), 0) AS rev,
-                  MAX(content_updated_at) AS content_ts,
-                  MAX(deleted_at) AS deleted_ts
-           FROM ledger_items WHERE space_id=$1 AND ledger_id=$2
-             AND (deleted_at IS NOT NULL OR content_updated_at IS NULL OR content_updated_at > $3)"#,
-    )
-    .bind(space_id)
-    .bind(ledger_id)
-    .bind(exported_at_ms)
-    .fetch_one(pool)
-    .await?;
-    let rev: i64 = row.try_get("rev")?;
-    let content_ts: Option<i64> = row.try_get("content_ts")?;
-    let deleted_ts: Option<DateTime<Utc>> = row.try_get("deleted_ts")?;
-    let content_dt = content_ts.and_then(DateTime::from_timestamp_millis);
-    let updated = match (content_dt, deleted_ts) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
-    Ok((rev, updated))
-}
-
-async fn fetch_overlay_rows(
-    pool: &PgPool,
-    space_id: Uuid,
-    ledger_id: Uuid,
-    exported_at_ms: i64,
-) -> Result<Vec<OverlayItem>, AppError> {
-    let rows = sqlx::query(
-        r#"SELECT id, item_kind, payload, revision, deleted_at
-           FROM ledger_items WHERE space_id=$1 AND ledger_id=$2
-             AND (deleted_at IS NOT NULL OR content_updated_at IS NULL OR content_updated_at > $3)
-           ORDER BY revision ASC"#,
-    )
-    .bind(space_id)
-    .bind(ledger_id)
-    .bind(exported_at_ms)
-    .fetch_all(pool)
-    .await?;
-
-    let mut items = Vec::with_capacity(rows.len());
-    for r in &rows {
-        items.push(OverlayItem {
-            id: r.try_get("id")?,
-            kind: r.try_get("item_kind")?,
-            payload: r.try_get("payload")?,
-            revision: r.try_get("revision")?,
-            deleted_at: r.try_get("deleted_at")?,
-        });
-    }
-    Ok(items)
-}
-
 pub async fn fetch_snapshot_meta(
     pool: &PgPool,
     backup_id: Option<Uuid>,
@@ -1035,7 +954,498 @@ pub async fn fetch_snapshot_meta(
         overlay_revision: 0,
         overlay_updated_at: None,
         overlay_count: 0,
+        source_mode: "backup".to_string(),
+        ledger_id: None,
     })
+}
+
+fn meta_to_overlay_payload(snap: &ParsedSnapshot) -> Value {
+    let map_groups = |groups: &[(String, Vec<String>)]| -> Vec<Value> {
+        groups
+            .iter()
+            .map(|(name, subs)| serde_json::json!({ "name": name, "subs": subs }))
+            .collect()
+    };
+    serde_json::json!({
+        "monthStartDay": snap.month_start_day,
+        "expenseCategories": map_groups(&snap.expense_categories),
+        "incomeCategories": map_groups(&snap.income_categories),
+        "updatedAt": snap.exported_at,
+    })
+}
+
+fn account_to_overlay_payload(a: &ParsedAccount) -> Value {
+    serde_json::json!({
+        "syncId": a.id,
+        "name": a.name,
+        "kind": a.kind,
+        "aliases": a.aliases,
+        "sortOrder": a.sort_order,
+        "archived": a.archived,
+        "included": a.included,
+        "initialized": a.initialized,
+        "createdAt": a.created_at,
+        "updatedAt": a.updated_at,
+    })
+}
+
+fn entry_to_overlay_payload(e: &ParsedEntry) -> Value {
+    serde_json::json!({
+        "syncId": e.id,
+        "operationId": e.operation_id,
+        "accountId": e.account_id,
+        "deltaCents": e.delta_cents,
+        "kind": e.kind,
+        "note": e.note,
+        "createdAt": e.created_at,
+        "billKey": e.bill_key,
+        "reversalOf": e.reversal_of,
+        "updatedAt": e.created_at,
+    })
+}
+
+fn bill_to_overlay_payload(b: &ParsedBill, sync_id: &str) -> Value {
+    serde_json::json!({
+        "syncId": sync_id,
+        "localId": b.local_id,
+        "priceCents": b.price_cents,
+        "type": b.bill_type,
+        "timeMillis": b.time_millis,
+        "createdAt": b.created_at,
+        "merchant": b.merchant,
+        "method": b.method,
+        "orderTail": b.order_tail,
+        "sourcePkg": b.source_pkg,
+        "strategy": b.strategy,
+        "fingerprint": b.fingerprint,
+        "category": b.category,
+        "subCategory": b.sub_category,
+        "account": b.account,
+        "note": b.note,
+        "productName": b.product_name,
+        "productSource": b.product_source,
+        "noteOrigin": b.note_origin,
+        "noteTemplateSnapshot": b.note_template_snapshot,
+        "recognitionId": b.recognition_id,
+        "accountId": b.account_id,
+        "transferAccountId": b.transfer_account_id,
+        "assetLinked": b.asset_linked,
+        "assetKey": b.asset_key,
+        "transferFeeCents": b.transfer_fee_cents,
+        "feeParentKey": b.fee_parent_key,
+        "transferAccount": b.transfer_account,
+        "reimburseStatus": b.reimburse_status,
+        "reimbursedAt": b.reimbursed_at,
+        "reimburseAccountId": b.reimburse_account_id,
+        "updatedAt": b.created_at,
+    })
+}
+
+/// 存量空间首次进入实时模式时，将最新有效全量快照幂等物化到 `ledger_items`。
+/// 已存在于 `ledger_items` 的条目（含更新与墓碑）通过 `ON CONFLICT DO NOTHING` 保留，不被旧快照覆盖。
+pub async fn hydrate_ledger_from_latest_backup_if_needed(
+    pool: &PgPool,
+    backup_dir: &Path,
+    space_id: Uuid,
+    ledger_id: Uuid,
+) -> Result<(), AppError> {
+    let already = sqlx::query(
+        "SELECT 1 FROM ledger_hydrations WHERE space_id=$1 AND ledger_id=$2 LIMIT 1",
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_optional(pool)
+    .await?;
+    if already.is_some() {
+        return Ok(());
+    }
+
+    let backup_row = sqlx::query(
+        r#"SELECT b.id, b.space_id, b.device_id, d.name AS device_name, b.app_version,
+                  b.backup_schema, b.sha256, b.size_bytes, b.bill_count,
+                  b.snapshot_at, b.uploaded_at, b.storage_key
+           FROM ledger_backups b
+           JOIN devices d ON d.space_id=b.space_id AND d.id=b.device_id
+           WHERE b.space_id=$1 AND b.deleted_at IS NULL
+           ORDER BY (b.device_id = $2) DESC, b.uploaded_at DESC, b.id DESC
+           LIMIT 1"#,
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(r) = backup_row else {
+        return Ok(());
+    };
+    let sha: String = r.try_get("sha256")?;
+    let meta = SnapshotMeta {
+        backup_id: r.try_get("id")?,
+        space_id: r.try_get("space_id")?,
+        device_id: r.try_get("device_id")?,
+        device_name: r.try_get("device_name")?,
+        app_version: r.try_get("app_version")?,
+        backup_schema: r.try_get("backup_schema")?,
+        sha256: sha.trim().to_string(),
+        size_bytes: r.try_get("size_bytes")?,
+        bill_count: r.try_get("bill_count")?,
+        snapshot_at: r.try_get("snapshot_at")?,
+        uploaded_at: r.try_get("uploaded_at")?,
+        storage_key: r.try_get("storage_key")?,
+        overlay_revision: 0,
+        overlay_updated_at: None,
+        overlay_count: 0,
+        source_mode: "backup".to_string(),
+        ledger_id: None,
+    };
+
+    let path = backup_file_path(backup_dir, &meta.storage_key)?;
+    if !path.is_file() {
+        return Ok(());
+    }
+    let backup_id = meta.backup_id;
+    let parsed = tokio::task::spawn_blocking(move || parse_snapshot_from_file(&path, meta))
+        .await
+        .map_err(|_| AppError::internal("解析基准快照任务异常"))??;
+
+    let mut tx = pool.begin().await?;
+    let check_again = sqlx::query(
+        "SELECT 1 FROM ledger_hydrations WHERE space_id=$1 AND ledger_id=$2 LIMIT 1",
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if check_again.is_some() {
+        tx.commit().await?;
+        return Ok(());
+    }
+
+    let rev_row = sqlx::query(
+        r#"SELECT GREATEST(
+               COALESCE((SELECT MAX(revision) FROM ledger_items WHERE space_id=$1 AND ledger_id=$2), 0),
+               COALESCE((SELECT MAX(revision) FROM ledger_changes WHERE space_id=$1 AND ledger_id=$2), 0)
+           ) AS rev"#,
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let base_rev: i64 = rev_row.try_get("rev")?;
+    let hydrate_rev = base_rev + 1;
+    let exported_ts = parsed.exported_at;
+
+    let mut ids: Vec<String> = Vec::with_capacity(1 + parsed.accounts.len() + parsed.entries.len() + parsed.bills.len());
+    let mut kinds: Vec<String> = Vec::with_capacity(ids.capacity());
+    let mut payloads: Vec<Value> = Vec::with_capacity(ids.capacity());
+    let mut updated_ats: Vec<i64> = Vec::with_capacity(ids.capacity());
+
+    ids.push("meta:config".to_string());
+    kinds.push("meta".to_string());
+    payloads.push(meta_to_overlay_payload(&parsed));
+    updated_ats.push(exported_ts);
+
+    for acc in &parsed.accounts {
+        ids.push(format!("account:{}", acc.id));
+        kinds.push("account".to_string());
+        payloads.push(account_to_overlay_payload(acc));
+        updated_ats.push(acc.updated_at.max(acc.created_at));
+    }
+    for entry in &parsed.entries {
+        ids.push(format!("entry:{}", entry.id));
+        kinds.push("entry".to_string());
+        payloads.push(entry_to_overlay_payload(entry));
+        updated_ats.push(entry.created_at);
+    }
+    for bill in &parsed.bills {
+        let sync_id = if bill.sync_id.is_empty() {
+            format!("legacy-{}-{}", bill.time_millis, bill.index)
+        } else {
+            bill.sync_id.clone()
+        };
+        ids.push(format!("bill:{}", sync_id));
+        kinds.push("bill".to_string());
+        payloads.push(bill_to_overlay_payload(bill, &sync_id));
+        updated_ats.push(bill.created_at.max(bill.time_millis));
+    }
+
+    sqlx::query(
+        r#"INSERT INTO ledger_items(space_id, ledger_id, id, item_kind, schema_version, payload, revision, content_updated_at)
+           SELECT $1, $2, u.id, u.kind, 1, u.payload, $3, u.updated_at
+           FROM UNNEST($4::text[], $5::text[], $6::jsonb[], $7::bigint[]) AS u(id, kind, payload, updated_at)
+           ON CONFLICT (space_id, ledger_id, id) DO NOTHING"#,
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .bind(hydrate_rev)
+    .bind(&ids)
+    .bind(&kinds)
+    .bind(&payloads)
+    .bind(&updated_ats)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO ledger_hydrations(space_id, ledger_id, backup_id)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (space_id, ledger_id) DO NOTHING"#,
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .bind(backup_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 解析当前空间最活跃的主账本 `(space_id, ledger_id)`：
+/// 优先选用 `ledger_items` 中最新有修订且存在有效条目的账本，其次回退到最新全量备份的设备。
+pub async fn resolve_active_ledger(
+    pool: &PgPool,
+    requested_ledger_id: Option<Uuid>,
+) -> Result<(Uuid, Uuid), AppError> {
+    if let Some(lid) = requested_ledger_id {
+        if let Some(row) = sqlx::query(
+            "SELECT space_id FROM ledger_items WHERE ledger_id=$1 LIMIT 1",
+        )
+        .bind(lid)
+        .fetch_optional(pool)
+        .await?
+        {
+            return Ok((row.try_get("space_id")?, lid));
+        }
+        if let Some(row) = sqlx::query(
+            "SELECT space_id FROM devices WHERE id=$1 LIMIT 1",
+        )
+        .bind(lid)
+        .fetch_optional(pool)
+        .await?
+        {
+            return Ok((row.try_get("space_id")?, lid));
+        }
+        return Err(AppError::not_found("指定的账本不存在"));
+    }
+
+    if let Some(row) = sqlx::query(
+        r#"SELECT space_id, ledger_id
+           FROM ledger_items
+           WHERE deleted_at IS NULL
+           GROUP BY space_id, ledger_id
+           ORDER BY MAX(revision) DESC, COUNT(*) DESC
+           LIMIT 1"#,
+    )
+    .fetch_optional(pool)
+    .await?
+    {
+        return Ok((row.try_get("space_id")?, row.try_get("ledger_id")?));
+    }
+
+    if let Some(row) = sqlx::query(
+        r#"SELECT space_id, device_id
+           FROM ledger_backups
+           WHERE deleted_at IS NULL
+           ORDER BY uploaded_at DESC, id DESC
+           LIMIT 1"#,
+    )
+    .fetch_optional(pool)
+    .await?
+    {
+        return Ok((row.try_get("space_id")?, row.try_get("device_id")?));
+    }
+
+    Err(AppError::not_found("暂无可用账本或备份快照"))
+}
+
+/// 直接从 `ledger_items` 读取实时主账本并构建 `ParsedSnapshot`（带 `(ledger_id, "LIVE", revision)` LRU 缓存）。
+pub async fn load_live_ledger(
+    pool: &PgPool,
+    backup_dir: &Path,
+    cache: &SnapshotCache,
+    requested_ledger_id: Option<Uuid>,
+) -> Result<Arc<ParsedSnapshot>, AppError> {
+    let (space_id, ledger_id) = resolve_active_ledger(pool, requested_ledger_id).await?;
+    hydrate_ledger_from_latest_backup_if_needed(pool, backup_dir, space_id, ledger_id).await?;
+
+    let state_row = sqlx::query(
+        r#"SELECT COALESCE(MAX(revision), 0) AS rev,
+                  MAX(content_updated_at) AS content_ts,
+                  MAX(deleted_at) AS deleted_ts,
+                  COUNT(*) FILTER (WHERE deleted_at IS NULL) AS active_count
+           FROM ledger_items
+           WHERE space_id=$1 AND ledger_id=$2"#,
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_one(pool)
+    .await?;
+
+    let live_rev: i64 = state_row.try_get("rev")?;
+    let active_count: i64 = state_row.try_get("active_count")?;
+    let content_ts: Option<i64> = state_row.try_get("content_ts")?;
+    let deleted_ts: Option<DateTime<Utc>> = state_row.try_get("deleted_ts")?;
+    let content_dt = content_ts.and_then(DateTime::from_timestamp_millis);
+    let live_updated_at = match (content_dt, deleted_ts) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let cache_key = (ledger_id, "LIVE".to_string(), live_rev);
+    {
+        let mut guard = cache.inner.lock().expect("snapshot cache poisoned");
+        if let Some(hit) = guard.get(&cache_key) {
+            return Ok(Arc::clone(&hit.snapshot));
+        }
+    }
+
+    let rows = sqlx::query(
+        r#"SELECT id, item_kind, payload, revision, deleted_at
+           FROM ledger_items
+           WHERE space_id=$1 AND ledger_id=$2 AND deleted_at IS NULL
+           ORDER BY revision ASC"#,
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut items = Vec::with_capacity(rows.len());
+    for r in &rows {
+        items.push(OverlayItem {
+            id: r.try_get("id")?,
+            kind: r.try_get("item_kind")?,
+            payload: r.try_get("payload")?,
+            revision: r.try_get("revision")?,
+            deleted_at: r.try_get("deleted_at")?,
+        });
+    }
+
+    let dev_row = sqlx::query(
+        "SELECT name FROM devices WHERE space_id=$1 AND id=$2 LIMIT 1",
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_optional(pool)
+    .await?;
+    let device_name = dev_row
+        .and_then(|r| r.try_get::<String, _>("name").ok())
+        .unwrap_or_else(|| "实时账本".to_string());
+
+    let latest_backup = sqlx::query(
+        r#"SELECT id, app_version, backup_schema, sha256, size_bytes, snapshot_at, uploaded_at, storage_key
+           FROM ledger_backups
+           WHERE space_id=$1 AND deleted_at IS NULL
+           ORDER BY (device_id = $2) DESC, uploaded_at DESC, id DESC
+           LIMIT 1"#,
+    )
+    .bind(space_id)
+    .bind(ledger_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let now = Utc::now();
+    let (backup_id, app_version, backup_schema, sha256, size_bytes, snapshot_at, uploaded_at, storage_key) =
+        match latest_backup {
+            Some(b) => (
+                b.try_get("id")?,
+                b.try_get("app_version")?,
+                b.try_get("backup_schema")?,
+                b.try_get::<String, _>("sha256")?.trim().to_string(),
+                b.try_get("size_bytes")?,
+                b.try_get("snapshot_at")?,
+                b.try_get("uploaded_at")?,
+                b.try_get("storage_key")?,
+            ),
+            None => (
+                ledger_id,
+                "live".to_string(),
+                13,
+                "LIVE".to_string(),
+                0,
+                live_updated_at.unwrap_or(now),
+                live_updated_at.unwrap_or(now),
+                String::new(),
+            ),
+        };
+
+    let mut parsed = ParsedSnapshot {
+        meta: SnapshotMeta {
+            backup_id,
+            space_id,
+            device_id: ledger_id,
+            device_name,
+            app_version,
+            backup_schema,
+            sha256,
+            size_bytes,
+            bill_count: 0,
+            snapshot_at,
+            uploaded_at,
+            storage_key,
+            overlay_revision: live_rev,
+            overlay_updated_at: live_updated_at,
+            overlay_count: active_count,
+            source_mode: "live".to_string(),
+            ledger_id: Some(ledger_id),
+        },
+        exported_at: live_updated_at.unwrap_or(now).timestamp_millis(),
+        month_start_day: 1,
+        expense_categories: Vec::new(),
+        income_categories: Vec::new(),
+        bills: Vec::new(),
+        accounts: Vec::new(),
+        entries: Vec::new(),
+        deletions: Vec::new(),
+    };
+
+    apply_ledger_overlay(&mut parsed, &items);
+
+    if !parsed.meta.storage_key.is_empty() {
+        if let Ok(path) = backup_file_path(backup_dir, &parsed.meta.storage_key) {
+            if path.is_file() {
+                let meta_clone = parsed.meta.clone();
+                if let Ok(Ok(base_snap)) = tokio::task::spawn_blocking(move || {
+                    parse_snapshot_from_file(&path, meta_clone)
+                })
+                .await
+                {
+                    parsed.deletions = base_snap.deletions;
+                }
+            }
+        }
+    }
+
+    let arc = Arc::new(parsed);
+    {
+        let mut guard = cache.inner.lock().expect("snapshot cache poisoned");
+        guard.put(
+            cache_key,
+            CachedSnapshot {
+                snapshot: Arc::clone(&arc),
+                modified: None,
+            },
+        );
+    }
+    Ok(arc)
+}
+
+/// 统一看板数据源入口：
+/// - `backup_id = None` → 读取实时主账本（`load_live_ledger`）
+/// - `backup_id = Some(id)` → 读取不可变历史快照（`load_snapshot`）
+pub async fn load_dashboard_snapshot(
+    pool: &PgPool,
+    backup_dir: &Path,
+    cache: &SnapshotCache,
+    backup_id: Option<Uuid>,
+    ledger_id: Option<Uuid>,
+) -> Result<Arc<ParsedSnapshot>, AppError> {
+    match backup_id {
+        Some(id) => load_snapshot(pool, backup_dir, cache, Some(id)).await,
+        None => load_live_ledger(pool, backup_dir, cache, ledger_id).await,
+    }
 }
 
 /// 读取并 LRU 缓存不可变快照（严格只读、校验完整性，不修改 devices.last_seen_at）。
@@ -1045,20 +1455,11 @@ pub async fn load_snapshot(
     cache: &SnapshotCache,
     backup_id: Option<Uuid>,
 ) -> Result<Arc<ParsedSnapshot>, AppError> {
-    let mut meta = fetch_snapshot_meta(pool, backup_id).await?;
-    // 只有「该设备最新未删除快照」才叠加实时增量；历史旧快照与 Diff 保持原始静态。
-    let is_latest =
-        is_latest_snapshot_for_device(pool, meta.space_id, meta.device_id, meta.backup_id).await?;
-    let exported_at_ms = meta.snapshot_at.timestamp_millis();
-    let (overlay_revision, overlay_updated_at) = if is_latest {
-        overlay_state(pool, meta.space_id, meta.device_id, exported_at_ms).await?
-    } else {
-        (0, None)
+    let Some(bid) = backup_id else {
+        return load_live_ledger(pool, backup_dir, cache, None).await;
     };
-    meta.overlay_revision = overlay_revision;
-    meta.overlay_updated_at = overlay_updated_at;
-
-    let cache_key = (meta.backup_id, meta.sha256.clone(), overlay_revision);
+    let meta = fetch_snapshot_meta(pool, Some(bid)).await?;
+    let cache_key = (meta.backup_id, meta.sha256.clone(), 0);
     let path = backup_file_path(backup_dir, &meta.storage_key)?;
 
     let fmeta = fs::metadata(&path).map_err(|_| {
@@ -1088,20 +1489,9 @@ pub async fn load_snapshot(
         return Err(AppError::conflict("备份文件损坏，请恢复家庭服务文件卷"));
     }
 
-    // Overlay 行在解析前取好；查询量极小（自上次完整备份以来的差量）。
-    let overlay_rows = if overlay_revision > 0 {
-        fetch_overlay_rows(pool, meta.space_id, meta.device_id, exported_at_ms).await?
-    } else {
-        Vec::new()
-    };
-
-    let mut parsed = tokio::task::spawn_blocking(move || parse_snapshot_from_file(&path, meta))
+    let parsed = tokio::task::spawn_blocking(move || parse_snapshot_from_file(&path, meta))
         .await
         .map_err(|_| AppError::internal("解析快照任务异常"))??;
-    if overlay_revision > 0 {
-        let applied = apply_ledger_overlay(&mut parsed, &overlay_rows);
-        parsed.meta.overlay_count = applied as i64;
-    }
     let arc = Arc::new(parsed);
 
     {

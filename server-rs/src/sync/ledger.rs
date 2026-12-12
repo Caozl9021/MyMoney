@@ -433,7 +433,15 @@ pub async fn push(
         // 多设备共享账本乐观锁：
         // 仅当当前行（或最近一条 ledger_changes 记录）的写入者正是本设备时允许同源 Fast-Forward；
         // 若此前从未被增量修改过（例如只存在于基准全量备份中的老账单），同空间任意设备均可发起首次改/删。
-        let never_touched = current.is_none() && last_change.is_none();
+        let hydrated_untouched = current
+            .as_ref()
+            .is_some_and(|r| {
+                r.try_get::<Option<Uuid>, _>("updated_by")
+                    .unwrap_or(None)
+                    .is_none()
+            })
+            && last_change.is_none();
+        let never_touched = (current.is_none() && last_change.is_none()) || hydrated_untouched;
         let same_source = match current {
             Some(ref r) => {
                 r.try_get::<Option<Uuid>, _>("updated_by").unwrap_or(None) == Some(device.device_id)

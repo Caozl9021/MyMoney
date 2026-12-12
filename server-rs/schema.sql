@@ -106,6 +106,14 @@ ALTER TABLE ledger_items ADD CONSTRAINT ledger_items_item_kind_check
 CREATE INDEX IF NOT EXISTS ledger_items_ledger_idx ON ledger_items(space_id, ledger_id, revision);
 CREATE INDEX IF NOT EXISTS ledger_items_updated_idx ON ledger_items(space_id, ledger_id, content_updated_at);
 
+CREATE TABLE IF NOT EXISTS ledger_hydrations (
+    space_id uuid NOT NULL REFERENCES sync_spaces(id) ON DELETE CASCADE,
+    ledger_id uuid NOT NULL,
+    backup_id uuid,
+    hydrated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (space_id, ledger_id)
+);
+
 CREATE TABLE IF NOT EXISTS ledger_changes (
     space_id uuid NOT NULL REFERENCES sync_spaces(id) ON DELETE CASCADE,
     ledger_id uuid NOT NULL,

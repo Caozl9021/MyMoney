@@ -241,6 +241,7 @@ object AssetStore {
                         AssetEntry(
                             UUID.randomUUID().toString(), UUID.randomUUID().toString(),
                             existing.id, positionCents, "OPENING", reason.trim(), nextEntryTime(db),
+                            updatedAt = now,
                         ),
                     )
                 }
@@ -268,6 +269,7 @@ object AssetStore {
                     AssetEntry(
                         UUID.randomUUID().toString(), UUID.randomUUID().toString(),
                         createdId, positionCents, "OPENING", reason.trim(), nextEntryTime(db),
+                        updatedAt = now,
                     ),
                 )
                 createdId
@@ -340,7 +342,8 @@ object AssetStore {
             val now = System.currentTimeMillis()
             db.assets().upsertAccount(row.copy(initialized = true, updatedAt = now))
             db.assets().insertEntry(AssetEntry(UUID.randomUUID().toString(), UUID.randomUUID().toString(),
-                accountId, delta, if (row.initialized) "ADJUSTMENT" else "OPENING", reason.trim(), nextEntryTime(db)))
+                accountId, delta, if (row.initialized) "ADJUSTMENT" else "OPENING", reason.trim(), nextEntryTime(db),
+                updatedAt = now))
             AssetMath.validate(AssetSnapshot(db.assets().accounts(), db.assets().entries()))
         }; refresh()
     }
@@ -397,7 +400,7 @@ object AssetStore {
         val operation = UUID.randomUUID().toString(); val now = System.currentTimeMillis()
         desired.forEach { (id, delta) ->
             db.assets().insertEntry(AssetEntry(UUID.randomUUID().toString(), operation, id, delta,
-                if (after.type == "TRANSFER") "TRANSFER" else "BILL", after.note?.takeIf { it.isNotBlank() } ?: after.merchant ?: "账单", nextEntryTime(db), key))
+                if (after.type == "TRANSFER") "TRANSFER" else "BILL", after.note?.takeIf { it.isNotBlank() } ?: after.merchant ?: "账单", nextEntryTime(db), key, updatedAt = now))
         }
         AssetMath.validate(AssetSnapshot(db.assets().accounts(), db.assets().entries()))
         return row
@@ -430,9 +433,10 @@ object AssetStore {
             db.assets().updateEntry(only.copy(deltaCents = delta, note = "报销退回", updatedAt = System.currentTimeMillis()))
         } else {
             if (active.isNotEmpty()) reverse(db, active, "调整报销退回")
+            val now = System.currentTimeMillis()
             db.assets().insertEntry(AssetEntry(
                 UUID.randomUUID().toString(), UUID.randomUUID().toString(), target.id, delta,
-                "REIMBURSE", "报销退回", bill.reimbursedAt ?: System.currentTimeMillis(), key,
+                "REIMBURSE", "报销退回", bill.reimbursedAt ?: now, key, updatedAt = now,
             ))
         }
         AssetMath.validate(AssetSnapshot(db.assets().accounts(), db.assets().entries()))
@@ -444,7 +448,7 @@ object AssetStore {
     private suspend fun reverse(db: AppDb, entries: List<AssetEntry>, note: String) {
         val operation = UUID.randomUUID().toString(); val now = System.currentTimeMillis()
         entries.forEach { db.assets().insertEntry(AssetEntry(UUID.randomUUID().toString(), operation, it.accountId,
-            Math.negateExact(it.deltaCents), "REVERSAL", note, nextEntryTime(db), it.billKey, it.id)) }
+            Math.negateExact(it.deltaCents), "REVERSAL", note, nextEntryTime(db), it.billKey, it.id, updatedAt = now)) }
     }
     suspend fun migrateAccounts(db: AppDb, legacyNames: List<String>) = db.withTransaction {
         if (db.assets().meta("legacy-accounts-v1") != null) return@withTransaction
@@ -492,11 +496,12 @@ object AssetStore {
             val linked = acc.id in entryIds || acc.id in billAccountIds ||
                 acc.name in billNames || acc.name in recogNames
             if (!linked) {
-                db.assets().upsertAccount(acc.copy(initialized = true, updatedAt = System.currentTimeMillis()))
+                val now = System.currentTimeMillis()
+                db.assets().upsertAccount(acc.copy(initialized = true, updatedAt = now))
                 db.assets().insertEntry(
                     AssetEntry(
                         UUID.randomUUID().toString(), UUID.randomUUID().toString(),
-                        acc.id, 0L, "OPENING", "开通账户", nextEntryTime(db),
+                        acc.id, 0L, "OPENING", "开通账户", nextEntryTime(db), updatedAt = now,
                     ),
                 )
             }

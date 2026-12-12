@@ -29,6 +29,8 @@ pub fn snapshot_meta_json(meta: &SnapshotMeta, snap: Option<&ParsedSnapshot>) ->
         "overlayRevision": meta.overlay_revision,
         "overlayUpdatedAt": meta.overlay_updated_at.map(|t| t.to_rfc3339()),
         "overlayCount": meta.overlay_count,
+        "sourceMode": meta.source_mode,
+        "ledgerId": meta.ledger_id.map(|id| id.to_string()),
         "accountCount": snap.map(|s| s.accounts.len()).unwrap_or(0),
         "entryCount": snap.map(|s| s.entries.len()).unwrap_or(0),
         "deletionCount": snap.map(|s| s.deletions.len()).unwrap_or(0),
