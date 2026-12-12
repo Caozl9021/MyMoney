@@ -18,8 +18,8 @@ android {
         targetSdk = 35
         testInstrumentationRunner = providers.gradleProperty("mymoneyTestRunner")
             .getOrElse("io.github.mymoney.HistoryInstrumentation")
-        versionCode = 168
-        versionName = "1.12.0"
+        versionCode = 169
+        versionName = "1.12.1"
     }
 
     // 签名信息放在仓库之外（~/.app-keys/mymoney/keystore.properties），不进版本库。

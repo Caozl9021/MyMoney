@@ -68,8 +68,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   });
 
   const snapshots: SnapshotMetaDto[] = snapshotsQuery.data?.items ?? [];
-  const activeSnap =
-    snapshots.find((s) => s.backupId === selectedBackupId) ?? snapshots[0] ?? null;
+  const activeSnap = selectedBackupId
+    ? snapshots.find((s) => s.backupId === selectedBackupId) ?? null
+    : null;
 
   // 前台可见态轻量探针：15s 一次，后台标签页零请求，切回窗口立即检查。
   const syncHeadQuery = useQuery({
@@ -87,37 +88,49 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     staleTime: 10_000,
   });
   const syncHead = syncHeadQuery.data;
-  const lastSyncHead = useRef<{ backupId: string; revision: number } | null>(null);
+  const hasLiveLedger = Boolean(snapshotsQuery.data?.activeLedgerId || syncHead?.ledgerId);
+  const liveBillCount =
+    syncHead?.sourceMode === 'live'
+      ? syncHead.billCount
+      : snapshotsQuery.data?.liveBillCount ?? 0;
+  const lastSyncHead = useRef<{ sourceMode: string; backupId: string; revision: number } | null>(null);
 
   useEffect(() => {
     if (!syncHead) return;
+    const mode = syncHead.sourceMode ?? (selectedBackupId ? 'backup' : 'live');
     const prev = lastSyncHead.current;
-    lastSyncHead.current = { backupId: syncHead.backupId, revision: syncHead.overlayRevision };
+    lastSyncHead.current = {
+      sourceMode: mode,
+      backupId: syncHead.backupId,
+      revision: syncHead.overlayRevision,
+    };
     if (!prev) return;
-    if (prev.backupId === syncHead.backupId && prev.revision === syncHead.overlayRevision) return;
-    // 手机端又来新记账/改账：自动无感刷新当前视图（keepPreviousData 保证不闪烁）。
+    if (
+      prev.sourceMode === mode &&
+      prev.backupId === syncHead.backupId &&
+      prev.revision === syncHead.overlayRevision
+    ) {
+      return;
+    }
+    // 手机/平板又来新记账或切换数据源：自动无感刷新当前视图（keepPreviousData 保证不闪烁）。
     queryClient.invalidateQueries({
       predicate: (q) => q.queryKey[0] !== 'sync-head',
     });
-  }, [syncHead, queryClient]);
+  }, [syncHead, selectedBackupId, queryClient]);
 
   useEffect(() => {
-    if (syncHead && activeSnap && syncHead.backupId === activeSnap.backupId) {
-      if (syncHead.monthStartDay >= 1) setMonthStartDay(syncHead.monthStartDay);
+    if (syncHead && syncHead.monthStartDay >= 1) {
+      setMonthStartDay(syncHead.monthStartDay);
     }
-  }, [syncHead, activeSnap, setMonthStartDay]);
+  }, [syncHead, setMonthStartDay]);
 
   useEffect(() => {
-    if (!selectedBackupId && snapshotsQuery.data?.defaultBackupId) {
-      setSelectedBackupId(snapshotsQuery.data.defaultBackupId);
-    }
-  }, [selectedBackupId, snapshotsQuery.data?.defaultBackupId, setSelectedBackupId]);
-
-  useEffect(() => {
-    if (activeSnap?.monthStartDay && activeSnap.monthStartDay >= 1) {
+    if (selectedBackupId && activeSnap?.monthStartDay && activeSnap.monthStartDay >= 1) {
       setMonthStartDay(activeSnap.monthStartDay);
+    } else if (!selectedBackupId && snapshotsQuery.data?.liveMonthStartDay && snapshotsQuery.data.liveMonthStartDay >= 1) {
+      setMonthStartDay(snapshotsQuery.data.liveMonthStartDay);
     }
-  }, [activeSnap?.monthStartDay, setMonthStartDay]);
+  }, [selectedBackupId, activeSnap?.monthStartDay, snapshotsQuery.data?.liveMonthStartDay, setMonthStartDay]);
 
   const showDateRange = activeView === 'overview' || activeView === 'analytics';
 
@@ -243,36 +256,48 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </button>
 
             <div className="flex items-center gap-2 min-w-0">
-              {snapshots.length > 0 ? (
+              {hasLiveLedger || snapshots.length > 0 ? (
                 <select
-                  aria-label="切换分析备份快照"
-                  value={selectedBackupId ?? snapshots[0]?.backupId ?? ''}
+                  aria-label="切换实时账本或历史快照"
+                  value={selectedBackupId ?? ''}
                   onChange={(e) => setSelectedBackupId(e.target.value || null)}
-                  className="mm-input px-2.5 py-1.5 text-xs font-medium tabular-nums max-w-[205px] sm:max-w-[320px] truncate"
+                  className="mm-input px-2.5 py-1.5 text-xs font-medium tabular-nums max-w-[215px] sm:max-w-[340px] truncate"
                 >
-                  {snapshots.map((s, idx) => (
+                  {hasLiveLedger && (
+                    <option value="">
+                      [实时账本] {liveBillCount}笔 · 最新同步
+                    </option>
+                  )}
+                  {snapshots.map((s) => (
                     <option key={s.backupId} value={s.backupId}>
-                      {idx === 0 ? '[最新] ' : ''}
-                      {s.deviceName} · {formatDateTime(s.snapshotAt)} · {s.billCount}笔
+                      [快照] {s.deviceName} · {formatDateTime(s.snapshotAt)} · {s.billCount}笔
                     </option>
                   ))}
                 </select>
               ) : (
                 <span className="text-xs mm-text-secondary">
-                  {snapshotsQuery.isLoading ? '正在加载快照…' : '暂无可用快照'}
+                  {snapshotsQuery.isLoading ? '正在加载账本…' : '暂无可用账本或快照'}
                 </span>
               )}
-              {syncHead && syncHead.overlayRevision > 0 && (
+              {!selectedBackupId && hasLiveLedger && (
                 <span
                   className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium mm-bg-accent-soft mm-text-accent whitespace-nowrap shrink-0"
-                  title={`基准快照 ${formatDateTime(syncHead.snapshotAt)}${
-                    syncHead.overlayUpdatedAt
-                      ? ` · 已叠加最新实时同步至 ${formatDateTime(syncHead.overlayUpdatedAt)}`
-                      : ''
-                  }`}
+                  title={
+                    syncHead?.overlayUpdatedAt
+                      ? `实时账本修订 #${syncHead.overlayRevision} · 最近同步 ${formatDateTime(syncHead.overlayUpdatedAt)}`
+                      : `实时账本修订 #${syncHead?.overlayRevision ?? 0}`
+                  }
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" />
                   <span className="hidden sm:inline">实时同步</span>
+                </span>
+              )}
+              {selectedBackupId && (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium mm-bg-elevated mm-text-secondary whitespace-nowrap shrink-0"
+                  title="当前正在查看不可变历史备份快照"
+                >
+                  <span className="hidden sm:inline">历史快照</span>
                 </span>
               )}
             </div>

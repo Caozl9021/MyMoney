@@ -16,7 +16,7 @@ use crate::analytics::queries::{
     build_analytics, build_assets, build_audit, build_diff, build_overview, export_bills_bytes,
     query_bills, BillFilter,
 };
-use crate::analytics::snapshot::load_snapshot;
+use crate::analytics::snapshot::{load_live_ledger, load_snapshot};
 use crate::auth::AdminAuth;
 use crate::backup::enrollment::{cancel_invitation, invitation_status, issue_connection_code};
 use crate::backup::storage::{audit_files, stream_verified_backup_file};
@@ -362,23 +362,14 @@ pub async fn admin_backups_list(
 
     let has_more = rows.len() as i64 > query.limit;
     let slice_len = rows.len().min(query.limit as usize);
-    // 默认（最新）快照的记账周期起始日与实时 Overlay 元数据供 Web 顶栏展示使用；
-    // 解析结果走 LRU 缓存，通常无额外开销。
-    let default_snapshot = match default_backup_id {
-        Some(id) => load_snapshot(
-            &state.pool,
-            &state.settings.backup_dir,
-            &state.snapshot_cache,
-            Some(id),
-        )
-        .await
-        .ok(),
-        None => None,
-    };
-    let default_month_start_day = default_snapshot
-        .as_ref()
-        .map(|s| s.month_start_day)
-        .unwrap_or(1);
+    let live_snapshot = load_live_ledger(
+        &state.pool,
+        &state.settings.backup_dir,
+        &state.snapshot_cache,
+        None,
+    )
+    .await
+    .ok();
     // 每台设备的最新快照才可能叠加增量；用两条聚合查询一次取回所有账本的状态。
     let latest_ids: HashMap<Uuid, ()> = sqlx::query(
         r#"SELECT DISTINCT ON (device_id) id FROM ledger_backups
@@ -447,20 +438,18 @@ pub async fn admin_backups_list(
             },
         });
         if Some(id) == default_backup_id {
-            item["monthStartDay"] = json!(default_month_start_day);
-            if let Some(snap) = default_snapshot.as_ref() {
-                // 默认最新快照展示叠加后的实时账单数，而不是磁盘基准值。
-                item["billCount"] = json!(snap.meta.bill_count);
-                item["overlayRevision"] = json!(snap.meta.overlay_revision);
-                item["overlayUpdatedAt"] =
-                    json!(snap.meta.overlay_updated_at.map(|t| t.to_rfc3339()));
-            }
+            item["monthStartDay"] = json!(live_snapshot.as_ref().map(|s| s.month_start_day).unwrap_or(1));
         }
         items.push(item);
     }
 
     Ok(Json(json!({
         "defaultBackupId": default_backup_id.map(|u| u.to_string()),
+        "activeLedgerId": live_snapshot.as_ref().and_then(|s| s.meta.ledger_id).map(|u| u.to_string()),
+        "liveRevision": live_snapshot.as_ref().map(|s| s.meta.overlay_revision).unwrap_or(0),
+        "liveUpdatedAt": live_snapshot.as_ref().and_then(|s| s.meta.overlay_updated_at.map(|t| t.to_rfc3339())),
+        "liveBillCount": live_snapshot.as_ref().map(|s| s.meta.bill_count).unwrap_or(0),
+        "liveMonthStartDay": live_snapshot.as_ref().map(|s| s.month_start_day).unwrap_or(1),
         "items": items,
         "hasMore": has_more,
         "nextOffset": query.offset + slice_len as i64,
@@ -819,6 +808,8 @@ pub async fn dashboard_sync_head(
         "backupId": snap.meta.backup_id.to_string(),
         "deviceId": snap.meta.device_id.to_string(),
         "deviceName": snap.meta.device_name,
+        "sourceMode": snap.meta.source_mode,
+        "ledgerId": snap.meta.ledger_id.map(|u| u.to_string()),
         "snapshotAt": snap.meta.snapshot_at.to_rfc3339(),
         "overlayRevision": snap.meta.overlay_revision,
         "overlayUpdatedAt": snap.meta.overlay_updated_at.map(|t| t.to_rfc3339()),

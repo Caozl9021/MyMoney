@@ -25,6 +25,8 @@ export interface SnapshotMetaDto {
   overlayRevision?: number;
   overlayUpdatedAt?: string | null;
   overlayCount?: number;
+  sourceMode?: 'live' | 'backup';
+  ledgerId?: string | null;
   accountCount?: number;
   entryCount?: number;
   deletionCount?: number;
@@ -35,6 +37,8 @@ export interface SyncHeadDto {
   backupId: string;
   deviceId: string;
   deviceName: string;
+  sourceMode?: 'live' | 'backup';
+  ledgerId?: string | null;
   snapshotAt: string;
   overlayRevision: number;
   overlayUpdatedAt: string | null;
@@ -44,6 +48,11 @@ export interface SyncHeadDto {
 
 export interface SnapshotsListResponse {
   defaultBackupId: string | null;
+  activeLedgerId?: string | null;
+  liveRevision?: number;
+  liveUpdatedAt?: string | null;
+  liveBillCount?: number;
+  liveMonthStartDay?: number;
   items: SnapshotMetaDto[];
   hasMore: boolean;
   nextOffset: number;

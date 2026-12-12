@@ -10,7 +10,6 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{TimeZone, Utc};
 use chrono_tz::Asia::Shanghai;
 use serde_json::{json, Value};
-use sqlx::Row;
 use uuid::Uuid;
 
 use mymoney_home::auth::sha256_bytes;
@@ -351,7 +350,7 @@ async fn realtime_overlay_and_single_source_push() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(head["backupId"], base_id);
-    assert_eq!(head["overlayRevision"], 7);
+    assert_eq!(head["overlayRevision"], 8);
     assert_eq!(head["billCount"], 3);
     assert_eq!(head["monthStartDay"], 12);
     assert!(head["overlayUpdatedAt"].is_string());
@@ -373,7 +372,7 @@ async fn realtime_overlay_and_single_source_push() {
     assert_eq!(old_bills["total"], 3);
     assert_eq!(old_bills["summary"]["expenseCents"], 15000);
 
-    // 再上传一份全新的全量快照：已覆盖的增量应被自动清理，恢复纯静态读取。
+    // 再上传一份全新的全量快照：在实时主账本模式下，ledger_items 不会被删除，实时账本视图保持可用。
     let newer_id = Uuid::new_v4().to_string();
     assert_eq!(
         upload(
@@ -394,9 +393,8 @@ async fn realtime_overlay_and_single_source_push() {
             None,
         )
         .await;
-    assert_eq!(head2["backupId"], newer_id);
-    assert_eq!(head2["overlayRevision"], 0);
-    assert_eq!(head2["billCount"], 3);
+    assert_eq!(head2["sourceMode"], "live");
+    assert!(head2["overlayRevision"].as_i64().unwrap() > 0);
     let remaining = sqlx::query(
         "SELECT id, item_kind, content_updated_at, deleted_at FROM ledger_items WHERE space_id=$1 AND ledger_id=$2",
     )
@@ -405,17 +403,10 @@ async fn realtime_overlay_and_single_source_push() {
     .fetch_all(&env.pool)
     .await
     .unwrap();
-    for row in &remaining {
-        eprintln!(
-            "remaining: id={} kind={} updated={:?} deleted={:?}",
-            row.try_get::<String, _>("id").unwrap(),
-            row.try_get::<String, _>("item_kind").unwrap(),
-            row.try_get::<Option<i64>, _>("content_updated_at").unwrap(),
-            row.try_get::<Option<chrono::DateTime<Utc>>, _>("deleted_at")
-                .unwrap()
-        );
-    }
-    assert_eq!(remaining.len(), 0, "新快照上传后应清理已覆盖的增量");
+    assert!(
+        !remaining.is_empty(),
+        "新快照上传后不应清理 ledger_items 实时主账本"
+    );
 }
 
 #[tokio::test]
@@ -546,13 +537,13 @@ async fn realistic_large_snapshot_overlay_smoke() {
         .await;
     assert_eq!(after["total"], base_count, "更新既有账单不应改变笔数");
     assert_eq!(after["summary"]["expenseCents"], base_expense + 100);
-    assert_eq!(after["snapshot"]["overlayRevision"], 1);
+    assert_eq!(after["snapshot"]["overlayRevision"], 2);
     assert_eq!(after["snapshot"]["billCount"], base_count);
 }
 
-/// 水位线：早于基准快照的非删除增量已经包含在快照里，不重复覆盖；墓碑不受水位线限制。
+/// 实时主账本模式：不上传新全量备份时，增量推送的资产流水与账单墓碑必须立即反映在资产统计与账单中。
 #[tokio::test]
-async fn overlay_skips_stale_rows_but_applies_tombstones() {
+async fn live_ledger_tombstone_and_asset_sync_without_new_backup() {
     let env = TestEnv::new().await;
     let admin_hdr = [("x-admin-token", env.admin_token.as_str())];
     let (_, _, p) = env
@@ -560,7 +551,7 @@ async fn overlay_skips_stale_rows_but_applies_tombstones() {
             Method::POST,
             "/v1/pair",
             &[],
-            Some(json!({"code": env.state.pairing.issue(None), "deviceName": "水位线手机"})),
+            Some(json!({"code": env.state.pairing.issue(None), "deviceName": "实时主账本手机"})),
         )
         .await;
     let auth = format!("Bearer {}", p["token"].as_str().unwrap());
@@ -581,57 +572,33 @@ async fn overlay_skips_stale_rows_but_applies_tombstones() {
         StatusCode::OK
     );
 
-    // 1) 早于快照导出的 put：必须被忽略（快照已包含更新的状态）。
-    let stale = push_item(
+    // 1) 首次访问触发存量快照幂等物化，校验初始净资产。
+    let (_, _, initial_assets) = env
+        .json_req(Method::GET, "/v1/admin/dashboard/assets", &admin_hdr, None)
+        .await;
+    assert_eq!(initial_assets["summary"]["netCents"], 80_000);
+
+    // 2) 仅通过 /v1/ledger/push 推送资产流水与账单删除（不上传新全量快照）。
+    let entry_item = push_item(
         "op_0000000000000030",
         epoch,
         &ledger,
-        "bill:s1",
-        "bill",
+        "entry:e-live-1",
+        "entry",
         0,
         "put",
-        ts(2026, 11, 1, 0, 0),
+        ts(2026, 11, 3, 9, 0),
         json!({
-            "syncId": "s1", "priceCents": 99999, "type": "EXPENSE",
-            "timeMillis": ts(2026, 10, 5, 12, 0), "category": "餐饮",
-            "reimburseStatus": "NONE", "updatedAt": ts(2026, 11, 1, 0, 0), "deletedAt": null
+            "syncId": "e-live-1",
+            "operationId": "op-live-1",
+            "accountId": "acc-a1",
+            "deltaCents": 25_000,
+            "kind": "ADJUSTMENT",
+            "note": "实时调账",
+            "createdAt": ts(2026, 11, 3, 9, 0),
+            "updatedAt": ts(2026, 11, 3, 9, 0),
         }),
     );
-    let (status, _, res) = env
-        .json_req(
-            Method::POST,
-            "/v1/ledger/push",
-            &[("authorization", &auth)],
-            Some(json!({
-                "protocolVersion": 1, "spaceId": p["spaceId"], "ledgerId": ledger,
-                "epoch": epoch, "items": [stale]
-            })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(res["items"][0]["status"], "ok");
-
-    let (_, _, head) = env
-        .json_req(
-            Method::GET,
-            "/v1/admin/dashboard/sync-head",
-            &admin_hdr,
-            None,
-        )
-        .await;
-    assert_eq!(head["overlayRevision"], 0, "过期 put 不应产生 overlay");
-    let (_, _, bills) = env
-        .json_req(
-            Method::GET,
-            "/v1/admin/dashboard/bills?pageSize=100&tz=Asia/Shanghai",
-            &admin_hdr,
-            None,
-        )
-        .await;
-    assert_eq!(bills["summary"]["expenseCents"], 15000);
-    assert_eq!(bills["total"], 3);
-
-    // 2) 墓碑（删除发生在快照之后）必须生效，即使 contentUpdatedAt 是旧的。
     let tomb = push_item(
         "op_0000000000000031",
         epoch,
@@ -650,12 +617,18 @@ async fn overlay_skips_stale_rows_but_applies_tombstones() {
             &[("authorization", &auth)],
             Some(json!({
                 "protocolVersion": 1, "spaceId": p["spaceId"], "ledgerId": ledger,
-                "epoch": epoch, "items": [tomb]
+                "epoch": epoch, "items": [entry_item, tomb]
             })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["items"][0]["status"], "ok");
+    assert_eq!(res["items"][1]["status"], "ok");
+
+    let (_, _, updated_assets) = env
+        .json_req(Method::GET, "/v1/admin/dashboard/assets", &admin_hdr, None)
+        .await;
+    assert_eq!(updated_assets["summary"]["netCents"], 105_000);
 
     let (_, _, head) = env
         .json_req(
@@ -665,16 +638,6 @@ async fn overlay_skips_stale_rows_but_applies_tombstones() {
             None,
         )
         .await;
-    assert_eq!(head["overlayRevision"], 2);
+    assert_eq!(head["sourceMode"], "live");
     assert_eq!(head["billCount"], 2);
-    let (_, _, bills) = env
-        .json_req(
-            Method::GET,
-            "/v1/admin/dashboard/bills?pageSize=100&tz=Asia/Shanghai",
-            &admin_hdr,
-            None,
-        )
-        .await;
-    assert_eq!(bills["total"], 2);
-    assert_eq!(bills["summary"]["expenseCents"], 12000);
 }

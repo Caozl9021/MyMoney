@@ -367,25 +367,6 @@ pub async fn upload_backup(
     .execute(&mut *tx)
     .await?;
 
-    let snapshot_at_ms = snapshot_at.timestamp_millis();
-
-    // 实时增量自洁：这份全量快照已经包含导出时刻之前的所有状态，早于它的增量行
-    // 不再需要，删掉后 ledger_items 永远只保留“自上次完整备份以来”的差量。
-    // 非删除行：快照已包含 → 清理；墓碑：删除事件早于快照导出 → 快照里本来就没有它，可清理。
-    // 删除晚于快照的墓碑必须保留，否则 Web 仍会显示已删账单。
-    sqlx::query(
-        r#"DELETE FROM ledger_items
-           WHERE space_id=$1 AND ledger_id=$2 AND (
-                 (deleted_at IS NULL AND content_updated_at IS NOT NULL AND content_updated_at <= $3)
-              OR (deleted_at IS NOT NULL AND deleted_at <= to_timestamp($3::double precision / 1000.0))
-           )"#,
-    )
-    .bind(device.space_id)
-    .bind(device.device_id)
-    .bind(snapshot_at_ms)
-    .execute(&mut *tx)
-    .await?;
-
     let inserted = sqlx::query(&prev_sql)
         .bind(device.space_id)
         .bind(backup_id)

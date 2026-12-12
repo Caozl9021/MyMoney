@@ -133,7 +133,7 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         tokenRef.current = stored;
         setSessionGen(genRef.current);
         setAdminToken(stored);
-        if (snapRes.defaultBackupId) {
+        if (!snapRes.activeLedgerId && snapRes.defaultBackupId) {
           setSelectedBackupId((prev) => prev ?? snapRes.defaultBackupId);
         }
         queryClient.setQueryData(['snapshots', genRef.current], snapRes);
@@ -189,7 +189,7 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         tokenRef.current = sessionToken;
         setSessionGen(genRef.current);
         setAdminToken(sessionToken);
-        if (snapRes.defaultBackupId) {
+        if (!snapRes.activeLedgerId && snapRes.defaultBackupId) {
           setSelectedBackupId((prev) => prev ?? snapRes.defaultBackupId);
         }
         queryClient.setQueryData(['snapshots', genRef.current], snapRes);

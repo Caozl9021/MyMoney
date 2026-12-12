@@ -57,13 +57,19 @@ object LedgerSyncRepository {
 
     suspend fun enqueueEntry(context: Context, entry: AssetEntry, deleted: Boolean = false) {
         if (entry.id.isBlank()) return
+        val effectiveUpdatedAt = if (entry.updatedAt > 0L) {
+            entry.updatedAt
+        } else {
+            maxOf(entry.createdAt, System.currentTimeMillis())
+        }
+        val effectiveEntry = if (entry.updatedAt > 0L) entry else entry.copy(updatedAt = effectiveUpdatedAt)
         enqueueItem(
             context,
             "entry:${entry.id}",
             LedgerItemKind.ENTRY,
             if (deleted) "delete" else "put",
-            if (deleted) linkedMapOf("syncId" to entry.id) else LedgerPayloadCodec.encodeEntry(entry),
-            entry.updatedAt,
+            if (deleted) linkedMapOf("syncId" to entry.id) else LedgerPayloadCodec.encodeEntry(effectiveEntry),
+            effectiveUpdatedAt,
         )
     }
 
