@@ -88,3 +88,12 @@ python3 billkit/rules/package.py
 2026-11-05 I阶段：最近成功候选更新为1.9.0/144（pending_acceptance），目录dist/app/1.9.0-144/20261105-191359-zfq8ntqp；稳定快照deliverables/1.9.0/build-144。143及历史发布快照保持，144未发布。
 
 2026-11-05 J阶段：最近候选1.9.0/145（pending_acceptance），dist/app/1.9.0-145/20261105-194517-raocg8et；稳定快照deliverables/1.9.0/build-145，旧候选/发布快照保持，145未发布。
+
+## GitHub Release 发布规范（含 App 内更新清单）
+
+1. **Tag 与标题**：Tag 为 `v<versionName>`，GitHub Release 标题固定为 `My Money v<versionName>`。
+2. **Release 正文**：使用 `## 麦米 My Money <versionName>（Build <versionCode>）`，包含 `### 主要更新` 与 `### 升级说明`（说明使用同签名 `MyMoney-<versionName>-<versionCode>-release.apk` 覆盖安装保留本地数据）。
+3. **必传附件（仅传两项，缺一不可）**：
+   - `MyMoney-<versionName>-<versionCode>-release.apk`
+   - `app-update.json`：必须通过 `tools/release/collect-app-build.py`（传入 `--notes`）或 `tools/release/generate-app-update.py`（传入 `--notes-file`）生成，确保 `notes` 非空以供 App 内更新弹窗展示。
+4. **本地工具链**：归档脚本需 `JAVA_HOME=/Users/caozl/opt/jdk-17.0.2.jdk/Contents/Home` 与 `ANDROID_HOME=/Users/caozl/Android/Sdk`；GitHub CLI 为 `/Users/caozl/bin/gh`。
