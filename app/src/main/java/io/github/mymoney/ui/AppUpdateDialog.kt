@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,11 +83,12 @@ fun AppUpdateDialog() {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 64.dp, max = 260.dp)
+                    .heightIn(min = 64.dp, max = 264.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(palette.fill.copy(alpha = 0.55f))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .background(palette.cardBg.copy(alpha = 0.75f))
+                    .border(0.5.dp, palette.separator.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
             ) {
                 val notesText = manifest.notes.ifBlank { "本次发布暂未附带详细更新说明。" }
                 MarkdownNotesText(markdown = notesText)
@@ -367,6 +369,7 @@ private fun UpdateDialogFooter(
                 ) {
                     AbTextButton(
                         text = "忽略此版本",
+                        color = palette.secondaryLabel,
                         onClick = { AppUpdateStore.ignoreCandidate() },
                     )
                     Spacer(Modifier.weight(1f))
@@ -411,7 +414,7 @@ internal fun formatPublishedAt(raw: String): String? {
     }.getOrNull()
 }
 
-private fun androidMinVersionLabel(minSdk: Int): String = when (minSdk) {
+internal fun androidMinVersionLabel(minSdk: Int): String = when (minSdk) {
     26 -> "8.0"
     27 -> "8.1"
     28 -> "9"
